@@ -8,6 +8,8 @@ internal static class LaboratoryWeapon
     private const float DegreesToRadians = MathF.PI / 180f;
     private const int FloatsPerVertex = 8;
 
+    public static IReadOnlyDictionary<string, Quaternion> RightHandArmPose { get; } = CreateRightHandArmPose();
+    public static IReadOnlyDictionary<string, Quaternion> RightHandFingerPose { get; } = CreateRightHandFingerPose();
     public static IReadOnlyDictionary<string, Quaternion> RightHandPose { get; } = CreateRightHandPose();
 
     public static bool ShouldAttachWeapon(string assetPath) =>
@@ -24,9 +26,17 @@ internal static class LaboratoryWeapon
         return assets;
     }
 
-    private static IReadOnlyDictionary<string, Quaternion> CreateRightHandPose()
+    public static LaboratorySkinnedModel[] LoadAllSkinned()
     {
-        var pose = new Dictionary<string, Quaternion>(StringComparer.Ordinal)
+        var assetPaths = DiscoverAssetPaths();
+        var models = new LaboratorySkinnedModel[assetPaths.Length];
+        for (var index = 0; index < assetPaths.Length; index++)
+            models[index] = LaboratoryCharacterModel.LoadSkinnedProp(assetPaths[index], $"weapon_{index}");
+        return models;
+    }
+
+    private static IReadOnlyDictionary<string, Quaternion> CreateRightHandArmPose() =>
+        new Dictionary<string, Quaternion>(StringComparer.Ordinal)
         {
             // Bring right upper arm slightly inward and forward from A-pose.
             ["upperarm_r"] = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 26f * DegreesToRadians)
@@ -38,8 +48,12 @@ internal static class LaboratoryWeapon
             // Level the wrist so the palm faces inward (+X) and knuckles point forward (+Z).
             ["hand_r"] = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 4f * DegreesToRadians)
                        * Quaternion.CreateFromAxisAngle(Vector3.UnitY, -4f * DegreesToRadians)
-                       * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 10f * DegreesToRadians),
+                       * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 10f * DegreesToRadians)
+        };
 
+    private static IReadOnlyDictionary<string, Quaternion> CreateRightHandFingerPose() =>
+        new Dictionary<string, Quaternion>(StringComparer.Ordinal)
+        {
             // Index finger lightly curved along the trigger / guard.
             ["index_01_r"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 28f * DegreesToRadians),
             ["index_02_r"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 34f * DegreesToRadians),
@@ -64,19 +78,30 @@ internal static class LaboratoryWeapon
             ["thumb_02_r"] = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 14f * DegreesToRadians)
                            * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 28f * DegreesToRadians)
         };
+
+    private static IReadOnlyDictionary<string, Quaternion> CreateRightHandPose()
+    {
+        var pose = new Dictionary<string, Quaternion>(RightHandArmPose, StringComparer.Ordinal);
+        foreach (var entry in RightHandFingerPose)
+            pose[entry.Key] = entry.Value;
         return pose;
     }
 
-    public static bool TryGetRightHandAttachmentTransform(LaboratoryCharacterAsset asset, out Matrix4x4 transform)
+    public static bool TryGetRightHandAttachmentTransform(LaboratoryCharacterAsset asset, out Matrix4x4 transform) =>
+        TryGetRightHandAttachmentTransform(asset.Bones, out transform);
+
+    public static bool TryGetRightHandAttachmentTransform(
+        IReadOnlyDictionary<string, Matrix4x4> bones,
+        out Matrix4x4 transform)
     {
-        if (!asset.Bones.TryGetValue("hand_r", out var handMatrix))
+        if (!bones.TryGetValue("hand_r", out var handMatrix))
         {
             transform = Matrix4x4.Identity;
             return false;
         }
 
-        if (asset.Bones.TryGetValue("middle_01_r", out var middleMatrix) &&
-            asset.Bones.TryGetValue("thumb_01_r", out var thumbMatrix))
+        if (bones.TryGetValue("middle_01_r", out var middleMatrix) &&
+            bones.TryGetValue("thumb_01_r", out var thumbMatrix))
         {
             var handPos = handMatrix.Translation;
             var middlePos = middleMatrix.Translation;

@@ -1,7 +1,8 @@
 #if ANDROID
+using System.Diagnostics;
+using System.Numerics;
 using Android.Opengl;
 using Java.Nio;
-using MauiSilkOpenGL.OpenGL;
 using KhronosEglConfig = Javax.Microedition.Khronos.Egl.EGLConfig;
 using KhronosGL10 = Javax.Microedition.Khronos.Opengles.IGL10;
 
@@ -15,30 +16,68 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private readonly float[] _projection = new float[16];
     private readonly float[] _view = new float[16];
     private readonly float[] _viewProjection = new float[16];
-    private FloatBuffer? _vertices;
+    private readonly float[] _modelMatrixFloats = new float[16];
+    private readonly float[] _boneMatrixFloats = new float[LaboratoryCharacterModel.MaxSkinBones * 16];
+    private readonly float[] _identityBoneFloats = CreateIdentityMatrixFloats();
+
+    private FloatBuffer? _roomVertices;
+    private readonly LaboratoryMeshBatch[] _roomBatches;
+    private readonly LaboratoryPropInstance[] _props;
+    private readonly LaboratoryCharacterInstance[] _characters;
+    private readonly LaboratoryCharacterTexture[] _assetTextures;
+    private readonly LaboratoryCharacterAnimator _animator = new();
+    private readonly Stopwatch _animationClock = Stopwatch.StartNew();
+    private readonly Matrix4x4[][] _frameCharacterBones;
+    private readonly Matrix4x4[] _frameCharacterWorlds;
+    private readonly Matrix4x4?[] _frameWeaponWorlds;
+
     private readonly Dictionary<string, int> _textures = new(StringComparer.Ordinal);
-    private readonly LaboratoryMeshBatch[] _batches;
-    private readonly LaboratoryCharacterTexture[] _characterTextures;
-    private int _program;
-    private int _positionLocation;
-    private int _textureCoordinateLocation;
-    private int _colorLocation;
-    private int _viewProjectionLocation;
-    private int _textureLocation;
-    private int _useTextureLocation;
-    private int _transparentLocation;
+    private readonly Dictionary<LaboratorySkinnedModel, GpuSkinnedModel> _gpuModels = new(ReferenceEqualityComparer.Instance);
+
+    private int _roomProgram;
+    private int _roomPositionLocation;
+    private int _roomTexCoordLocation;
+    private int _roomColorLocation;
+    private int _roomViewProjectionLocation;
+    private int _roomTextureLocation;
+    private int _roomUseTextureLocation;
+    private int _roomTransparentLocation;
+
+    private int _skinProgram;
+    private int _skinPositionLocation;
+    private int _skinNormalLocation;
+    private int _skinTexCoordLocation;
+    private int _skinJointsLocation;
+    private int _skinWeightsLocation;
+    private int _skinViewProjectionLocation;
+    private int _skinModelLocation;
+    private int _skinBonesLocation;
+    private int _skinColorFactorLocation;
+    private int _skinAlphaFactorLocation;
+    private int _skinEmissiveFactorLocation;
+    private int _skinTextureLocation;
+    private int _skinUseTextureLocation;
+    private int _skinAlphaModeLocation;
 
     public LaboratoryGlesRenderer(LaboratoryModel laboratory)
     {
         _laboratory = laboratory;
-        var mesh = LaboratoryScene.CreateMesh();
-        _batches = mesh.Batches;
-        _characterTextures = mesh.CharacterTextures;
-        var buffer = ByteBuffer.AllocateDirect(mesh.Vertices.Length * sizeof(float));
-        buffer.Order(ByteOrder.NativeOrder());
-        _vertices = buffer.AsFloatBuffer();
-        _vertices.Put(mesh.Vertices);
-        _vertices.Position(0);
+        var scene = LaboratoryScene.CreateScene();
+        _roomBatches = scene.RoomBatches;
+        _props = scene.Props;
+        _characters = scene.Characters;
+        _assetTextures = scene.AssetTextures;
+        _frameCharacterBones = new Matrix4x4[_characters.Length][];
+        for (var i = 0; i < _characters.Length; i++)
+            _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
+        _frameCharacterWorlds = new Matrix4x4[_characters.Length];
+        _frameWeaponWorlds = new Matrix4x4?[_characters.Length];
+
+        var buffer = ByteBuffer.AllocateDirect(scene.RoomVertices.Length * sizeof(float));
+        buffer.Order(ByteOrder.NativeOrder()!);
+        _roomVertices = buffer.AsFloatBuffer();
+        _roomVertices.Put(scene.RoomVertices);
+        _roomVertices.Position(0);
     }
 
     public void OnSurfaceCreated(KhronosGL10? gl, KhronosEglConfig? config)
@@ -46,7 +85,8 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
         GLES20.GlEnable(GLES20.GlDepthTest);
         GLES20.GlDisable(CullFaceCapability);
         GLES20.GlClearColor(0.018f, 0.028f, 0.045f, 1f);
-        var vertex = LoadShader(GLES20.GlVertexShader, @"
+
+        _roomProgram = CreateProgram(@"
 attribute vec3 aPosition;
 attribute vec2 aTexCoord;
 attribute vec3 aColor;
@@ -57,46 +97,77 @@ void main() {
     gl_Position = uViewProjection * vec4(aPosition, 1.0);
     vTexCoord = aTexCoord;
     vColor = aColor;
-}");
-        var fragment = LoadShader(GLES20.GlFragmentShader, @"
-precision mediump float;
-uniform sampler2D uTexture;
-uniform bool uUseTexture;
-uniform bool uTransparent;
+}", FragmentShaderSource, "Laboratory OpenGL ES");
+
+        _roomPositionLocation = GLES20.GlGetAttribLocation(_roomProgram, "aPosition");
+        _roomTexCoordLocation = GLES20.GlGetAttribLocation(_roomProgram, "aTexCoord");
+        _roomColorLocation = GLES20.GlGetAttribLocation(_roomProgram, "aColor");
+        _roomViewProjectionLocation = GLES20.GlGetUniformLocation(_roomProgram, "uViewProjection");
+        _roomTextureLocation = GLES20.GlGetUniformLocation(_roomProgram, "uTexture");
+        _roomUseTextureLocation = GLES20.GlGetUniformLocation(_roomProgram, "uUseTexture");
+        _roomTransparentLocation = GLES20.GlGetUniformLocation(_roomProgram, "uTransparent");
+
+        _skinProgram = CreateProgram(@"
+attribute vec3 aPosition;
+attribute vec3 aNormal;
+attribute vec2 aTexCoord;
+attribute vec4 aJoints;
+attribute vec4 aWeights;
+uniform mat4 uViewProjection;
+uniform mat4 uModel;
+uniform mat4 uBones[24];
+uniform vec3 uColorFactor;
+uniform vec3 uEmissiveFactor;
 varying vec2 vTexCoord;
 varying vec3 vColor;
 void main() {
-    vec4 texel = uUseTexture ? texture2D(uTexture, vTexCoord) : vec4(1.0);
-    gl_FragColor = vec4(vColor * texel.rgb, uTransparent ? texel.a : 1.0);
-}");
-        _program = GLES20.GlCreateProgram();
-        GLES20.GlAttachShader(_program, vertex);
-        GLES20.GlAttachShader(_program, fragment);
-        GLES20.GlLinkProgram(_program);
-        GLES20.GlDeleteShader(vertex);
-        GLES20.GlDeleteShader(fragment);
-        var linked = new int[1];
-        GLES20.GlGetProgramiv(_program, GLES20.GlLinkStatus, linked, 0);
-        if (linked[0] == 0)
+    mat4 skin = aWeights.x * uBones[int(aJoints.x + 0.5)]
+              + aWeights.y * uBones[int(aJoints.y + 0.5)]
+              + aWeights.z * uBones[int(aJoints.z + 0.5)]
+              + aWeights.w * uBones[int(aJoints.w + 0.5)];
+    vec4 localPos = skin * vec4(aPosition, 1.0);
+    vec3 worldNormal = normalize((uModel * (skin * vec4(aNormal, 0.0))).xyz);
+    vec3 keyLightDir = vec3(-0.3481553, 0.7957836, 0.4973647);
+    float diffuse = 0.48 + 0.52 * max(0.0, dot(worldNormal, keyLightDir));
+    vColor = clamp(max(uColorFactor * diffuse, uEmissiveFactor), 0.0, 1.0);
+    vTexCoord = aTexCoord;
+    gl_Position = uViewProjection * (uModel * localPos);
+}", SkinnedFragmentShaderSource, "Laboratory OpenGL ES skinned");
+
+        _skinPositionLocation = GLES20.GlGetAttribLocation(_skinProgram, "aPosition");
+        _skinNormalLocation = GLES20.GlGetAttribLocation(_skinProgram, "aNormal");
+        _skinTexCoordLocation = GLES20.GlGetAttribLocation(_skinProgram, "aTexCoord");
+        _skinJointsLocation = GLES20.GlGetAttribLocation(_skinProgram, "aJoints");
+        _skinWeightsLocation = GLES20.GlGetAttribLocation(_skinProgram, "aWeights");
+        _skinViewProjectionLocation = GLES20.GlGetUniformLocation(_skinProgram, "uViewProjection");
+        _skinModelLocation = GLES20.GlGetUniformLocation(_skinProgram, "uModel");
+        _skinBonesLocation = GLES20.GlGetUniformLocation(_skinProgram, "uBones");
+        if (_skinBonesLocation < 0)
+            _skinBonesLocation = GLES20.GlGetUniformLocation(_skinProgram, "uBones[0]");
+        _skinColorFactorLocation = GLES20.GlGetUniformLocation(_skinProgram, "uColorFactor");
+        _skinAlphaFactorLocation = GLES20.GlGetUniformLocation(_skinProgram, "uAlphaFactor");
+        _skinEmissiveFactorLocation = GLES20.GlGetUniformLocation(_skinProgram, "uEmissiveFactor");
+        _skinTextureLocation = GLES20.GlGetUniformLocation(_skinProgram, "uTexture");
+        _skinUseTextureLocation = GLES20.GlGetUniformLocation(_skinProgram, "uUseTexture");
+        _skinAlphaModeLocation = GLES20.GlGetUniformLocation(_skinProgram, "uAlphaMode");
+
+        _gpuModels.Clear();
+        foreach (var prop in _props)
+            UploadSkinnedModel(prop.Model);
+        foreach (var character in _characters)
         {
-            var log = GLES20.GlGetProgramInfoLog(_program);
-            GLES20.GlDeleteProgram(_program);
-            throw new InvalidOperationException($"Laboratory OpenGL ES shader linking failed: {log}");
+            UploadSkinnedModel(character.CharacterModel);
+            if (character.WeaponModel != null)
+                UploadSkinnedModel(character.WeaponModel);
         }
-        _positionLocation = GLES20.GlGetAttribLocation(_program, "aPosition");
-        _textureCoordinateLocation = GLES20.GlGetAttribLocation(_program, "aTexCoord");
-        _colorLocation = GLES20.GlGetAttribLocation(_program, "aColor");
-        _viewProjectionLocation = GLES20.GlGetUniformLocation(_program, "uViewProjection");
-        _textureLocation = GLES20.GlGetUniformLocation(_program, "uTexture");
-        _useTextureLocation = GLES20.GlGetUniformLocation(_program, "uUseTexture");
-        _transparentLocation = GLES20.GlGetUniformLocation(_program, "uTransparent");
+
         LoadTextures();
     }
 
     public void OnSurfaceChanged(KhronosGL10? gl, int width, int height)
     {
         GLES20.GlViewport(0, 0, width, height);
-        Matrix.PerspectiveM(_projection, 0, 45f, (float)width / Math.Max(height, 1), 0.1f, 100f);
+        global::Android.Opengl.Matrix.PerspectiveM(_projection, 0, 45f, (float)width / Math.Max(height, 1), 0.1f, 100f);
     }
 
     public void OnDrawFrame(KhronosGL10? gl)
@@ -110,80 +181,268 @@ void main() {
         var eyeX = snapshot.Position.X;
         var eyeY = LaboratoryScene.PlayerEyeHeight;
         var eyeZ = snapshot.Position.Y;
-        Matrix.SetLookAtM(_view, 0, eyeX, eyeY, eyeZ,
+        global::Android.Opengl.Matrix.SetLookAtM(_view, 0, eyeX, eyeY, eyeZ,
             eyeX + MathF.Sin(yaw) * cosPitch, eyeY + MathF.Sin(pitch), eyeZ + MathF.Cos(yaw) * cosPitch, 0, 1, 0);
-        Matrix.MultiplyMM(_viewProjection, 0, _projection, 0, _view, 0);
+        global::Android.Opengl.Matrix.MultiplyMM(_viewProjection, 0, _projection, 0, _view, 0);
 
-        GLES20.GlUseProgram(_program);
-        GLES20.GlUniformMatrix4fv(_viewProjectionLocation, 1, false, _viewProjection, 0);
-        GLES20.GlUniform1i(_textureLocation, 0);
-        if (_vertices == null)
-            return;
-
-        const int stride = 8 * sizeof(float);
-        _vertices.Position(0);
-        GLES20.GlEnableVertexAttribArray(_positionLocation);
-        GLES20.GlVertexAttribPointer(_positionLocation, 3, GLES20.GlFloat, false, stride, _vertices);
-        _vertices.Position(3);
-        GLES20.GlEnableVertexAttribArray(_textureCoordinateLocation);
-        GLES20.GlVertexAttribPointer(_textureCoordinateLocation, 2, GLES20.GlFloat, false, stride, _vertices);
-        _vertices.Position(5);
-        GLES20.GlEnableVertexAttribArray(_colorLocation);
-        GLES20.GlVertexAttribPointer(_colorLocation, 3, GLES20.GlFloat, false, stride, _vertices);
-        GLES20.GlActiveTexture(GLES20.GlTexture0);
-        foreach (var batch in _batches.Where(batch => !batch.Transparent))
-            DrawBatch(batch);
-
-        var transparentBatches = _batches.Where(batch => batch.Transparent).ToArray();
-        if (transparentBatches.Length > 0)
+        var elapsedSeconds = (float)_animationClock.Elapsed.TotalSeconds;
+        for (var i = 0; i < _characters.Length; i++)
         {
+            _animator.Evaluate(
+                _characters[i],
+                elapsedSeconds,
+                _frameCharacterBones[i],
+                out _frameCharacterWorlds[i],
+                out _frameWeaponWorlds[i]);
+        }
+
+        GLES20.GlActiveTexture(GLES20.GlTexture0);
+
+        // 1. Static room pass (unbind VBO/IBO before client-side FloatBuffer pointers)
+        GLES20.GlBindBuffer(GLES20.GlArrayBuffer, 0);
+        GLES20.GlBindBuffer(GLES20.GlElementArrayBuffer, 0);
+        if (_roomVertices != null)
+        {
+            GLES20.GlUseProgram(_roomProgram);
+            GLES20.GlUniformMatrix4fv(_roomViewProjectionLocation, 1, false, _viewProjection, 0);
+            GLES20.GlUniform1i(_roomTextureLocation, 0);
+
+            const int roomStride = 8 * sizeof(float);
+            _roomVertices.Position(0);
+            GLES20.GlEnableVertexAttribArray(_roomPositionLocation);
+            GLES20.GlVertexAttribPointer(_roomPositionLocation, 3, GLES20.GlFloat, false, roomStride, _roomVertices);
+            _roomVertices.Position(3);
+            GLES20.GlEnableVertexAttribArray(_roomTexCoordLocation);
+            GLES20.GlVertexAttribPointer(_roomTexCoordLocation, 2, GLES20.GlFloat, false, roomStride, _roomVertices);
+            _roomVertices.Position(5);
+            GLES20.GlEnableVertexAttribArray(_roomColorLocation);
+            GLES20.GlVertexAttribPointer(_roomColorLocation, 3, GLES20.GlFloat, false, roomStride, _roomVertices);
+
+            for (var i = 0; i < _roomBatches.Length; i++)
+            {
+                if (!_roomBatches[i].Transparent)
+                    DrawRoomBatch(_roomBatches[i]);
+            }
+
+            GLES20.GlDisableVertexAttribArray(_roomPositionLocation);
+            GLES20.GlDisableVertexAttribArray(_roomTexCoordLocation);
+            GLES20.GlDisableVertexAttribArray(_roomColorLocation);
+        }
+
+        // 2. GLB lab props, animated characters, and live-attached weapons pass (GPU VBO + IBO)
+        if (_props.Length > 0 || _characters.Length > 0)
+        {
+            GLES20.GlUseProgram(_skinProgram);
+            GLES20.GlUniformMatrix4fv(_skinViewProjectionLocation, 1, false, _viewProjection, 0);
+            GLES20.GlUniform1i(_skinTextureLocation, 0);
+
+            GLES20.GlEnableVertexAttribArray(_skinPositionLocation);
+            GLES20.GlEnableVertexAttribArray(_skinNormalLocation);
+            GLES20.GlEnableVertexAttribArray(_skinTexCoordLocation);
+            GLES20.GlEnableVertexAttribArray(_skinJointsLocation);
+            GLES20.GlEnableVertexAttribArray(_skinWeightsLocation);
+
+            DrawPropsPass(transparent: false);
+            DrawSkinnedPass(transparent: false);
+
             GLES20.GlEnable(GLES20.GlBlend);
             GLES20.GlBlendFunc(GLES20.GlSrcAlpha, GLES20.GlOneMinusSrcAlpha);
             GLES20.GlDepthMask(false);
-            foreach (var batch in transparentBatches)
-                DrawBatch(batch);
+            DrawPropsPass(transparent: true);
+            DrawSkinnedPass(transparent: true);
             GLES20.GlDepthMask(true);
             GLES20.GlDisable(GLES20.GlBlend);
+
+            GLES20.GlDisableVertexAttribArray(_skinPositionLocation);
+            GLES20.GlDisableVertexAttribArray(_skinNormalLocation);
+            GLES20.GlDisableVertexAttribArray(_skinTexCoordLocation);
+            GLES20.GlDisableVertexAttribArray(_skinJointsLocation);
+            GLES20.GlDisableVertexAttribArray(_skinWeightsLocation);
+            GLES20.GlBindBuffer(GLES20.GlArrayBuffer, 0);
+            GLES20.GlBindBuffer(GLES20.GlElementArrayBuffer, 0);
         }
+
         GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
-        GLES20.GlDisableVertexAttribArray(_positionLocation);
-        GLES20.GlDisableVertexAttribArray(_textureCoordinateLocation);
-        GLES20.GlDisableVertexAttribArray(_colorLocation);
     }
 
-    private void DrawBatch(LaboratoryMeshBatch batch)
+    private void DrawPropsPass(bool transparent)
+    {
+        if (_props.Length == 0)
+            return;
+
+        GLES20.GlUniformMatrix4fv(_skinBonesLocation, 1, false, _identityBoneFloats, 0);
+        for (var i = 0; i < _props.Length; i++)
+        {
+            var prop = _props[i];
+            var gpuModel = _gpuModels[prop.Model];
+            if (transparent && !gpuModel.HasTransparentBatches)
+                continue;
+
+            CopyMatrix(prop.WorldTransform, _modelMatrixFloats, 0);
+            GLES20.GlUniformMatrix4fv(_skinModelLocation, 1, false, _modelMatrixFloats, 0);
+            DrawGpuSkinnedModel(gpuModel, transparent);
+        }
+    }
+
+    private void DrawSkinnedPass(bool transparent)
+    {
+        for (var i = 0; i < _characters.Length; i++)
+        {
+            var character = _characters[i];
+            var charModel = _gpuModels[character.CharacterModel];
+            if (!transparent || charModel.HasTransparentBatches)
+            {
+                CopyMatrix(_frameCharacterWorlds[i], _modelMatrixFloats, 0);
+                GLES20.GlUniformMatrix4fv(_skinModelLocation, 1, false, _modelMatrixFloats, 0);
+
+                var boneCount = Math.Max(1, character.CharacterModel.Bones.Length);
+                var bones = _frameCharacterBones[i];
+                for (var b = 0; b < boneCount; b++)
+                    CopyMatrix(bones[b], _boneMatrixFloats, b * 16);
+                GLES20.GlUniformMatrix4fv(_skinBonesLocation, boneCount, false, _boneMatrixFloats, 0);
+
+                DrawGpuSkinnedModel(charModel, transparent);
+            }
+
+            if (character.WeaponModel != null && _frameWeaponWorlds[i].HasValue)
+            {
+                var weaponModel = _gpuModels[character.WeaponModel];
+                if (!transparent || weaponModel.HasTransparentBatches)
+                {
+                    CopyMatrix(_frameWeaponWorlds[i]!.Value, _modelMatrixFloats, 0);
+                    GLES20.GlUniformMatrix4fv(_skinModelLocation, 1, false, _modelMatrixFloats, 0);
+                    GLES20.GlUniformMatrix4fv(_skinBonesLocation, 1, false, _identityBoneFloats, 0);
+
+                    DrawGpuSkinnedModel(weaponModel, transparent);
+                }
+            }
+        }
+    }
+
+    private void DrawGpuSkinnedModel(GpuSkinnedModel model, bool transparent)
+    {
+        const int stride = LaboratoryCharacterModel.SkinnedFloatsPerVertex * sizeof(float);
+        for (var c = 0; c < model.Chunks.Length; c++)
+        {
+            var chunk = model.Chunks[c];
+            GLES20.GlBindBuffer(GLES20.GlArrayBuffer, chunk.Vbo);
+            GLES20.GlBindBuffer(GLES20.GlElementArrayBuffer, chunk.Ibo);
+
+            GLES20.GlVertexAttribPointer(_skinPositionLocation, 3, GLES20.GlFloat, false, stride, 0);
+            GLES20.GlVertexAttribPointer(_skinNormalLocation, 3, GLES20.GlFloat, false, stride, 3 * sizeof(float));
+            GLES20.GlVertexAttribPointer(_skinTexCoordLocation, 2, GLES20.GlFloat, false, stride, 6 * sizeof(float));
+            GLES20.GlVertexAttribPointer(_skinJointsLocation, 4, GLES20.GlFloat, false, stride, 8 * sizeof(float));
+            GLES20.GlVertexAttribPointer(_skinWeightsLocation, 4, GLES20.GlFloat, false, stride, 12 * sizeof(float));
+
+            for (var b = 0; b < chunk.Batches.Length; b++)
+            {
+                var batch = chunk.Batches[b];
+                int alphaMode;
+                if (!transparent)
+                {
+                    alphaMode = batch.Transparent ? 1 : 0;
+                }
+                else
+                {
+                    if (!batch.Transparent)
+                        continue;
+                    alphaMode = 2;
+                }
+
+                var useTexture = batch.Texture != null;
+                GLES20.GlUniform1i(_skinUseTextureLocation, useTexture ? 1 : 0);
+                GLES20.GlUniform1i(_skinAlphaModeLocation, alphaMode);
+                GLES20.GlUniform3f(_skinColorFactorLocation, batch.ColorFactor.X, batch.ColorFactor.Y, batch.ColorFactor.Z);
+                GLES20.GlUniform1f(_skinAlphaFactorLocation, batch.AlphaFactor);
+                GLES20.GlUniform3f(_skinEmissiveFactorLocation, batch.EmissiveFactor.X, batch.EmissiveFactor.Y, batch.EmissiveFactor.Z);
+                if (batch.Texture != null)
+                    GLES20.GlBindTexture(GLES20.GlTexture2d, _textures[batch.Texture]);
+                GLES20.GlDrawElements(GLES20.GlTriangles, batch.IndexCount, GLES20.GlUnsignedShort, batch.FirstIndex * sizeof(ushort));
+            }
+        }
+    }
+
+    private void DrawRoomBatch(LaboratoryMeshBatch batch)
     {
         var useTexture = batch.Texture != null;
-        GLES20.GlUniform1i(_useTextureLocation, useTexture ? 1 : 0);
-        GLES20.GlUniform1i(_transparentLocation, batch.Transparent ? 1 : 0);
+        GLES20.GlUniform1i(_roomUseTextureLocation, useTexture ? 1 : 0);
+        GLES20.GlUniform1i(_roomTransparentLocation, batch.Transparent ? 1 : 0);
         if (batch.Texture != null)
             GLES20.GlBindTexture(GLES20.GlTexture2d, _textures[batch.Texture]);
         GLES20.GlDrawArrays(GLES20.GlTriangles, batch.FirstVertex, batch.VertexCount);
     }
 
+    private void UploadSkinnedModel(LaboratorySkinnedModel model)
+    {
+        if (_gpuModels.ContainsKey(model))
+            return;
+
+        var gpuChunks = new GpuSkinnedChunk[model.Chunks.Length];
+        var hasTransparent = false;
+
+        for (var i = 0; i < model.Chunks.Length; i++)
+        {
+            var chunk = model.Chunks[i];
+            if (chunk.Batches.Any(b => b.Transparent))
+                hasTransparent = true;
+
+            var buffers = new int[2];
+            GLES20.GlGenBuffers(2, buffers, 0);
+            var vbo = buffers[0];
+            var ibo = buffers[1];
+
+            var vertexBytes = ByteBuffer.AllocateDirect(chunk.Vertices.Length * sizeof(float));
+            vertexBytes.Order(ByteOrder.NativeOrder()!);
+            var vertexBuffer = vertexBytes.AsFloatBuffer();
+            vertexBuffer.Put(chunk.Vertices);
+            vertexBuffer.Position(0);
+
+            GLES20.GlBindBuffer(GLES20.GlArrayBuffer, vbo);
+            GLES20.GlBufferData(GLES20.GlArrayBuffer, chunk.Vertices.Length * sizeof(float), vertexBuffer, GLES20.GlStaticDraw);
+
+            var signedIndices = new short[chunk.Indices.Length];
+            System.Buffer.BlockCopy(chunk.Indices, 0, signedIndices, 0, chunk.Indices.Length * sizeof(ushort));
+            var indexBytes = ByteBuffer.AllocateDirect(signedIndices.Length * sizeof(short));
+            indexBytes.Order(ByteOrder.NativeOrder()!);
+            var indexBuffer = indexBytes.AsShortBuffer();
+            indexBuffer.Put(signedIndices);
+            indexBuffer.Position(0);
+
+            GLES20.GlBindBuffer(GLES20.GlElementArrayBuffer, ibo);
+            GLES20.GlBufferData(GLES20.GlElementArrayBuffer, signedIndices.Length * sizeof(short), indexBuffer, GLES20.GlStaticDraw);
+
+            gpuChunks[i] = new GpuSkinnedChunk(vbo, ibo, chunk.Batches);
+        }
+
+        GLES20.GlBindBuffer(GLES20.GlArrayBuffer, 0);
+        GLES20.GlBindBuffer(GLES20.GlElementArrayBuffer, 0);
+        _gpuModels[model] = new GpuSkinnedModel(gpuChunks, hasTransparent);
+    }
+
     private void LoadTextures()
     {
         _textures.Clear();
-        foreach (var name in new[] { "floor", "wall" })
+        foreach (var name in new[] { "floor", "wall", "ceiling" })
         {
-            var pixels = LaboratoryScene.CreateTexture(name, 128, out var width, out var height);
+            var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
             var pixelBuffer = ByteBuffer.AllocateDirect(pixels.Length);
             pixelBuffer.Put(pixels);
             pixelBuffer.Position(0);
             var ids = new int[1];
             GLES20.GlGenTextures(1, ids, 0);
             GLES20.GlBindTexture(GLES20.GlTexture2d, ids[0]);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinear);
+            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinearMipmapLinear);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlRepeat);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlRepeat);
+            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, name == "wall" ? GLES20.GlClampToEdge : GLES20.GlRepeat);
             GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, width, height, 0, GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
+            GLES20.GlGenerateMipmap(GLES20.GlTexture2d);
             _textures.Add(name, ids[0]);
         }
-        foreach (var characterTexture in _characterTextures)
+        foreach (var assetTexture in _assetTextures)
         {
-            var pixelBuffer = ByteBuffer.AllocateDirect(characterTexture.Pixels.Length);
-            pixelBuffer.Put(characterTexture.Pixels);
+            var pixelBuffer = ByteBuffer.AllocateDirect(assetTexture.Pixels.Length);
+            pixelBuffer.Put(assetTexture.Pixels);
             pixelBuffer.Position(0);
             var ids = new int[1];
             GLES20.GlGenTextures(1, ids, 0);
@@ -192,14 +451,65 @@ void main() {
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlClampToEdge);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
-            GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, characterTexture.Width, characterTexture.Height, 0,
+            GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, assetTexture.Width, assetTexture.Height, 0,
                 GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
-            _textures.Add(characterTexture.Name, ids[0]);
+            _textures.Add(assetTexture.Name, ids[0]);
         }
         GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
     }
 
-    private static int LoadShader(int type, string source)
+    private const string FragmentShaderSource = @"
+precision mediump float;
+uniform sampler2D uTexture;
+uniform bool uUseTexture;
+uniform bool uTransparent;
+varying vec2 vTexCoord;
+varying vec3 vColor;
+void main() {
+    vec4 texel = uUseTexture ? texture2D(uTexture, vTexCoord) : vec4(1.0);
+    gl_FragColor = vec4(vColor * texel.rgb, uTransparent ? texel.a : 1.0);
+}";
+
+    private const string SkinnedFragmentShaderSource = @"
+precision mediump float;
+uniform sampler2D uTexture;
+uniform bool uUseTexture;
+uniform int uAlphaMode;
+uniform float uAlphaFactor;
+varying vec2 vTexCoord;
+varying vec3 vColor;
+void main() {
+    vec4 texel = uUseTexture ? texture2D(uTexture, vTexCoord) : vec4(1.0);
+    float alpha = texel.a * uAlphaFactor;
+    if (uAlphaMode == 1 && alpha < 0.5)
+        discard;
+    if (uAlphaMode == 2 && (alpha < 0.02 || alpha >= 0.5))
+        discard;
+    gl_FragColor = vec4(vColor * texel.rgb, uAlphaMode == 2 ? alpha : 1.0);
+}";
+
+    private static int CreateProgram(string vertexSource, string fragmentSource, string label)
+    {
+        var vertex = LoadShader(GLES20.GlVertexShader, vertexSource, label);
+        var fragment = LoadShader(GLES20.GlFragmentShader, fragmentSource, label);
+        var program = GLES20.GlCreateProgram();
+        GLES20.GlAttachShader(program, vertex);
+        GLES20.GlAttachShader(program, fragment);
+        GLES20.GlLinkProgram(program);
+        GLES20.GlDeleteShader(vertex);
+        GLES20.GlDeleteShader(fragment);
+        var linked = new int[1];
+        GLES20.GlGetProgramiv(program, GLES20.GlLinkStatus, linked, 0);
+        if (linked[0] == 0)
+        {
+            var log = GLES20.GlGetProgramInfoLog(program);
+            GLES20.GlDeleteProgram(program);
+            throw new InvalidOperationException($"{label} shader linking failed: {log}");
+        }
+        return program;
+    }
+
+    private static int LoadShader(int type, string source, string label)
     {
         var shader = GLES20.GlCreateShader(type);
         GLES20.GlShaderSource(shader, source);
@@ -210,7 +520,37 @@ void main() {
             return shader;
         var log = GLES20.GlGetShaderInfoLog(shader);
         GLES20.GlDeleteShader(shader);
-        throw new InvalidOperationException($"Laboratory OpenGL ES shader compilation failed: {log}");
+        throw new InvalidOperationException($"{label} shader compilation failed: {log}");
     }
+
+    private static void CopyMatrix(Matrix4x4 m, float[] destination, int offset)
+    {
+        destination[offset + 0] = m.M11;
+        destination[offset + 1] = m.M12;
+        destination[offset + 2] = m.M13;
+        destination[offset + 3] = m.M14;
+        destination[offset + 4] = m.M21;
+        destination[offset + 5] = m.M22;
+        destination[offset + 6] = m.M23;
+        destination[offset + 7] = m.M24;
+        destination[offset + 8] = m.M31;
+        destination[offset + 9] = m.M32;
+        destination[offset + 10] = m.M33;
+        destination[offset + 11] = m.M34;
+        destination[offset + 12] = m.M41;
+        destination[offset + 13] = m.M42;
+        destination[offset + 14] = m.M43;
+        destination[offset + 15] = m.M44;
+    }
+
+    private static float[] CreateIdentityMatrixFloats()
+    {
+        var floats = new float[16];
+        CopyMatrix(Matrix4x4.Identity, floats, 0);
+        return floats;
+    }
+
+    private readonly record struct GpuSkinnedChunk(int Vbo, int Ibo, LaboratorySkinnedBatch[] Batches);
+    private sealed record GpuSkinnedModel(GpuSkinnedChunk[] Chunks, bool HasTransparentBatches);
 }
 #endif

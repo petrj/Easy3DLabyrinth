@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Silk.NET.OpenGL;
 using ISilkWindow = Silk.NET.Windowing.IWindow;
@@ -8,46 +9,101 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
 {
     private readonly GL _gl;
     private readonly LaboratoryModel _laboratory;
-    private readonly uint _vao;
-    private readonly uint _vbo;
-    private readonly uint _program;
-    private readonly int _viewLocation;
-    private readonly int _projectionLocation;
-    private readonly int _textureLocation;
-    private readonly int _useTextureLocation;
-    private readonly int _transparentLocation;
+    private readonly uint _roomVao;
+    private readonly uint _roomVbo;
+    private readonly uint _roomProgram;
+    private readonly int _roomViewLocation;
+    private readonly int _roomProjectionLocation;
+    private readonly int _roomTextureLocation;
+    private readonly int _roomUseTextureLocation;
+    private readonly int _roomTransparentLocation;
+    private readonly LaboratoryMeshBatch[] _roomBatches;
+
+    private readonly uint _skinProgram;
+    private readonly int _skinViewLocation;
+    private readonly int _skinProjectionLocation;
+    private readonly int _skinModelLocation;
+    private readonly int _skinBonesLocation;
+    private readonly int _skinColorFactorLocation;
+    private readonly int _skinAlphaFactorLocation;
+    private readonly int _skinEmissiveFactorLocation;
+    private readonly int _skinTextureLocation;
+    private readonly int _skinUseTextureLocation;
+    private readonly int _skinAlphaModeLocation;
+
     private readonly Dictionary<string, uint> _textures = new(StringComparer.Ordinal);
-    private readonly LaboratoryMeshBatch[] _batches;
+    private readonly Dictionary<LaboratorySkinnedModel, GpuSkinnedModel> _gpuModels = new(ReferenceEqualityComparer.Instance);
+    private readonly LaboratoryPropInstance[] _props;
+    private readonly LaboratoryCharacterInstance[] _characters;
+    private readonly LaboratoryCharacterAnimator _animator = new();
+    private readonly Stopwatch _animationClock = Stopwatch.StartNew();
+    private readonly Matrix4x4[] _identityBones = [Matrix4x4.Identity];
+    private readonly Matrix4x4[][] _frameCharacterBones;
+    private readonly Matrix4x4[] _frameCharacterWorlds;
+    private readonly Matrix4x4?[] _frameWeaponWorlds;
 
     public LaboratoryGlRenderer(GL gl, LaboratoryModel laboratory)
     {
         _gl = gl;
         _laboratory = laboratory;
-        var mesh = LaboratoryScene.CreateMesh();
-        _batches = mesh.Batches;
-        _program = CreateProgram();
-        _viewLocation = _gl.GetUniformLocation(_program, "uView");
-        _projectionLocation = _gl.GetUniformLocation(_program, "uProjection");
-        _textureLocation = _gl.GetUniformLocation(_program, "uTexture");
-        _useTextureLocation = _gl.GetUniformLocation(_program, "uUseTexture");
-        _transparentLocation = _gl.GetUniformLocation(_program, "uTransparent");
-        _vao = _gl.GenVertexArray();
-        _vbo = _gl.GenBuffer();
-        _gl.BindVertexArray(_vao);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
-        const uint stride = 8 * sizeof(float);
-        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
+        var scene = LaboratoryScene.CreateScene();
+        _roomBatches = scene.RoomBatches;
+        _props = scene.Props;
+        _characters = scene.Characters;
+        _frameCharacterBones = new Matrix4x4[_characters.Length][];
+        for (var i = 0; i < _characters.Length; i++)
+            _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
+        _frameCharacterWorlds = new Matrix4x4[_characters.Length];
+        _frameWeaponWorlds = new Matrix4x4?[_characters.Length];
+
+        _roomProgram = CreateRoomProgram();
+        _roomViewLocation = _gl.GetUniformLocation(_roomProgram, "uView");
+        _roomProjectionLocation = _gl.GetUniformLocation(_roomProgram, "uProjection");
+        _roomTextureLocation = _gl.GetUniformLocation(_roomProgram, "uTexture");
+        _roomUseTextureLocation = _gl.GetUniformLocation(_roomProgram, "uUseTexture");
+        _roomTransparentLocation = _gl.GetUniformLocation(_roomProgram, "uTransparent");
+
+        _skinProgram = CreateSkinnedProgram();
+        _skinViewLocation = _gl.GetUniformLocation(_skinProgram, "uView");
+        _skinProjectionLocation = _gl.GetUniformLocation(_skinProgram, "uProjection");
+        _skinModelLocation = _gl.GetUniformLocation(_skinProgram, "uModel");
+        _skinBonesLocation = _gl.GetUniformLocation(_skinProgram, "uBones");
+        if (_skinBonesLocation < 0)
+            _skinBonesLocation = _gl.GetUniformLocation(_skinProgram, "uBones[0]");
+        _skinColorFactorLocation = _gl.GetUniformLocation(_skinProgram, "uColorFactor");
+        _skinAlphaFactorLocation = _gl.GetUniformLocation(_skinProgram, "uAlphaFactor");
+        _skinEmissiveFactorLocation = _gl.GetUniformLocation(_skinProgram, "uEmissiveFactor");
+        _skinTextureLocation = _gl.GetUniformLocation(_skinProgram, "uTexture");
+        _skinUseTextureLocation = _gl.GetUniformLocation(_skinProgram, "uUseTexture");
+        _skinAlphaModeLocation = _gl.GetUniformLocation(_skinProgram, "uAlphaMode");
+
+        _roomVao = _gl.GenVertexArray();
+        _roomVbo = _gl.GenBuffer();
+        _gl.BindVertexArray(_roomVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _roomVbo);
+        const uint roomStride = 8 * sizeof(float);
+        _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, roomStride, (void*)0);
         _gl.EnableVertexAttribArray(0);
-        _gl.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, stride, (void*)(3 * sizeof(float)));
+        _gl.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, roomStride, (void*)(3 * sizeof(float)));
         _gl.EnableVertexAttribArray(1);
-        _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, stride, (void*)(5 * sizeof(float)));
+        _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, roomStride, (void*)(5 * sizeof(float)));
         _gl.EnableVertexAttribArray(2);
+        fixed (float* data = scene.RoomVertices)
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(scene.RoomVertices.Length * sizeof(float)), data, BufferUsageARB.StaticDraw);
         _gl.BindVertexArray(0);
-        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
-        fixed (float* data = mesh.Vertices)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(mesh.Vertices.Length * sizeof(float)), data, BufferUsageARB.StaticDraw);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, 0);
-        LoadTextures(mesh.CharacterTextures);
+
+        foreach (var prop in _props)
+            UploadSkinnedModel(prop.Model);
+
+        foreach (var character in _characters)
+        {
+            UploadSkinnedModel(character.CharacterModel);
+            if (character.WeaponModel != null)
+                UploadSkinnedModel(character.WeaponModel);
+        }
+
+        LoadTextures(scene.AssetTextures);
     }
 
     public void Render(ISilkWindow window)
@@ -64,56 +120,219 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         var aspect = size.X > 0 && size.Y > 0 ? (float)size.X / size.Y : 1f;
         var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 4f, aspect, 0.1f, 100f);
 
-        _gl.UseProgram(_program);
-        _gl.BindVertexArray(_vao);
-        _gl.UniformMatrix4(_viewLocation, 1, false, (float*)&view);
-        _gl.UniformMatrix4(_projectionLocation, 1, false, (float*)&projection);
-        _gl.ActiveTexture(TextureUnit.Texture0);
-        _gl.Uniform1(_textureLocation, 0);
-        foreach (var batch in _batches.Where(batch => !batch.Transparent))
-            DrawBatch(batch);
-
-        var transparentBatches = _batches.Where(batch => batch.Transparent).ToArray();
-        if (transparentBatches.Length > 0)
+        var elapsedSeconds = (float)_animationClock.Elapsed.TotalSeconds;
+        for (var i = 0; i < _characters.Length; i++)
         {
+            _animator.Evaluate(
+                _characters[i],
+                elapsedSeconds,
+                _frameCharacterBones[i],
+                out _frameCharacterWorlds[i],
+                out _frameWeaponWorlds[i]);
+        }
+
+        _gl.ActiveTexture(TextureUnit.Texture0);
+
+        // 1. Opaque static room pass
+        _gl.UseProgram(_roomProgram);
+        _gl.BindVertexArray(_roomVao);
+        _gl.UniformMatrix4(_roomViewLocation, 1, false, (float*)&view);
+        _gl.UniformMatrix4(_roomProjectionLocation, 1, false, (float*)&projection);
+        _gl.Uniform1(_roomTextureLocation, 0);
+        for (var i = 0; i < _roomBatches.Length; i++)
+        {
+            if (!_roomBatches[i].Transparent)
+                DrawRoomBatch(_roomBatches[i]);
+        }
+
+        // 2. Opaque GLB lab props, animated characters, and live-attached weapons pass
+        if (_props.Length > 0 || _characters.Length > 0)
+        {
+            _gl.UseProgram(_skinProgram);
+            _gl.UniformMatrix4(_skinViewLocation, 1, false, (float*)&view);
+            _gl.UniformMatrix4(_skinProjectionLocation, 1, false, (float*)&projection);
+            _gl.Uniform1(_skinTextureLocation, 0);
+
+            DrawPropsPass(transparent: false);
+            DrawSkinnedPass(transparent: false);
+
+            // 3. Translucent pass (hair/eyelashes + translucent prop glass like bio-pods & cabinets)
             _gl.Enable(EnableCap.Blend);
             _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
             _gl.DepthMask(false);
-            foreach (var batch in transparentBatches)
-                DrawBatch(batch);
+            DrawPropsPass(transparent: true);
+            DrawSkinnedPass(transparent: true);
             _gl.DepthMask(true);
             _gl.Disable(EnableCap.Blend);
         }
+
         _gl.BindTexture(TextureTarget.Texture2D, 0);
         _gl.BindVertexArray(0);
     }
 
-    private void DrawBatch(LaboratoryMeshBatch batch)
+    private void DrawPropsPass(bool transparent)
+    {
+        if (_props.Length == 0)
+            return;
+
+        fixed (Matrix4x4* idPtr = _identityBones)
+            _gl.UniformMatrix4(_skinBonesLocation, 1, false, (float*)idPtr);
+
+        for (var i = 0; i < _props.Length; i++)
+        {
+            var prop = _props[i];
+            var gpuModel = _gpuModels[prop.Model];
+            if (transparent && !gpuModel.HasTransparentBatches)
+                continue;
+
+            var world = prop.WorldTransform;
+            _gl.UniformMatrix4(_skinModelLocation, 1, false, (float*)&world);
+            DrawGpuSkinnedModel(gpuModel, transparent);
+        }
+    }
+
+    private void DrawSkinnedPass(bool transparent)
+    {
+        for (var i = 0; i < _characters.Length; i++)
+        {
+            var character = _characters[i];
+            var charModel = _gpuModels[character.CharacterModel];
+            if (!transparent || charModel.HasTransparentBatches)
+            {
+                var world = _frameCharacterWorlds[i];
+                _gl.UniformMatrix4(_skinModelLocation, 1, false, (float*)&world);
+                fixed (Matrix4x4* bonesPtr = _frameCharacterBones[i])
+                    _gl.UniformMatrix4(_skinBonesLocation, (uint)Math.Max(1, character.CharacterModel.Bones.Length), false, (float*)bonesPtr);
+                DrawGpuSkinnedModel(charModel, transparent);
+            }
+
+            if (character.WeaponModel != null && _frameWeaponWorlds[i].HasValue)
+            {
+                var weaponModel = _gpuModels[character.WeaponModel];
+                if (!transparent || weaponModel.HasTransparentBatches)
+                {
+                    var weaponWorld = _frameWeaponWorlds[i]!.Value;
+                    _gl.UniformMatrix4(_skinModelLocation, 1, false, (float*)&weaponWorld);
+                    fixed (Matrix4x4* idPtr = _identityBones)
+                        _gl.UniformMatrix4(_skinBonesLocation, 1, false, (float*)idPtr);
+                    DrawGpuSkinnedModel(weaponModel, transparent);
+                }
+            }
+        }
+    }
+
+    private void DrawGpuSkinnedModel(GpuSkinnedModel model, bool transparent)
+    {
+        for (var c = 0; c < model.Chunks.Length; c++)
+        {
+            var chunk = model.Chunks[c];
+            _gl.BindVertexArray(chunk.Vao);
+            for (var b = 0; b < chunk.Batches.Length; b++)
+            {
+                var batch = chunk.Batches[b];
+                int alphaMode;
+                if (!transparent)
+                {
+                    // Opaque pass: draw pure opaque batches normally (0), and solid cutout cores of transparent batches with depth write (1).
+                    alphaMode = batch.Transparent ? 1 : 0;
+                }
+                else
+                {
+                    if (!batch.Transparent)
+                        continue;
+                    // Soft-blend pass: draw only semi-transparent edges (0.02 <= alpha < 0.5) over depth-tested geometry.
+                    alphaMode = 2;
+                }
+
+                var useTexture = batch.Texture != null;
+                _gl.Uniform1(_skinUseTextureLocation, useTexture ? 1 : 0);
+                _gl.Uniform1(_skinAlphaModeLocation, alphaMode);
+                _gl.Uniform3(_skinColorFactorLocation, batch.ColorFactor.X, batch.ColorFactor.Y, batch.ColorFactor.Z);
+                _gl.Uniform1(_skinAlphaFactorLocation, batch.AlphaFactor);
+                _gl.Uniform3(_skinEmissiveFactorLocation, batch.EmissiveFactor.X, batch.EmissiveFactor.Y, batch.EmissiveFactor.Z);
+                if (batch.Texture != null)
+                    _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.Texture]);
+                _gl.DrawElements(PrimitiveType.Triangles, (uint)batch.IndexCount, DrawElementsType.UnsignedShort, (void*)(batch.FirstIndex * sizeof(ushort)));
+            }
+        }
+    }
+
+    private void DrawRoomBatch(LaboratoryMeshBatch batch)
     {
         var useTexture = batch.Texture != null;
-        _gl.Uniform1(_useTextureLocation, useTexture ? 1 : 0);
-        _gl.Uniform1(_transparentLocation, batch.Transparent ? 1 : 0);
+        _gl.Uniform1(_roomUseTextureLocation, useTexture ? 1 : 0);
+        _gl.Uniform1(_roomTransparentLocation, batch.Transparent ? 1 : 0);
         if (batch.Texture != null)
             _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.Texture]);
         _gl.DrawArrays(PrimitiveType.Triangles, batch.FirstVertex, (uint)batch.VertexCount);
     }
 
-    private void LoadTextures(IReadOnlyList<LaboratoryCharacterTexture> characterTextures)
+    private void UploadSkinnedModel(LaboratorySkinnedModel model)
     {
-        foreach (var name in new[] { "floor", "wall" })
+        if (_gpuModels.ContainsKey(model))
+            return;
+
+        const uint stride = LaboratoryCharacterModel.SkinnedFloatsPerVertex * sizeof(float);
+        var gpuChunks = new GpuSkinnedChunk[model.Chunks.Length];
+        var hasTransparent = false;
+
+        for (var i = 0; i < model.Chunks.Length; i++)
         {
-            var pixels = LaboratoryScene.CreateTexture(name, 128, out var width, out var height);
+            var chunk = model.Chunks[i];
+            if (chunk.Batches.Any(b => b.Transparent))
+                hasTransparent = true;
+
+            var vao = _gl.GenVertexArray();
+            var vbo = _gl.GenBuffer();
+            var ibo = _gl.GenBuffer();
+            _gl.BindVertexArray(vao);
+
+            _gl.BindBuffer(BufferTargetARB.ArrayBuffer, vbo);
+            fixed (float* vData = chunk.Vertices)
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(chunk.Vertices.Length * sizeof(float)), vData, BufferUsageARB.StaticDraw);
+
+            _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, ibo);
+            fixed (ushort* iData = chunk.Indices)
+                _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(chunk.Indices.Length * sizeof(ushort)), iData, BufferUsageARB.StaticDraw);
+
+            _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
+            _gl.EnableVertexAttribArray(0);
+            _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)(3 * sizeof(float)));
+            _gl.EnableVertexAttribArray(1);
+            _gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, stride, (void*)(6 * sizeof(float)));
+            _gl.EnableVertexAttribArray(2);
+            _gl.VertexAttribPointer(3, 4, VertexAttribPointerType.Float, false, stride, (void*)(8 * sizeof(float)));
+            _gl.EnableVertexAttribArray(3);
+            _gl.VertexAttribPointer(4, 4, VertexAttribPointerType.Float, false, stride, (void*)(12 * sizeof(float)));
+            _gl.EnableVertexAttribArray(4);
+
+            _gl.BindVertexArray(0);
+            _gl.BindBuffer(BufferTargetARB.ArrayBuffer, 0);
+            _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, 0);
+
+            gpuChunks[i] = new GpuSkinnedChunk(vao, vbo, ibo, chunk.Batches);
+        }
+
+        _gpuModels[model] = new GpuSkinnedModel(gpuChunks, hasTransparent);
+    }
+
+    private void LoadTextures(IReadOnlyList<LaboratoryCharacterTexture> assetTextures)
+    {
+        foreach (var name in new[] { "floor", "wall", "ceiling" })
+        {
+            var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
             var texture = _gl.GenTexture();
             _gl.BindTexture(TextureTarget.Texture2D, texture);
-            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.LinearMipmapLinear);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
-            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.Repeat);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)(name == "wall" ? TextureWrapMode.ClampToEdge : TextureWrapMode.Repeat));
             fixed (byte* data = pixels)
                 _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)width, (uint)height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
+            _gl.GenerateMipmap(TextureTarget.Texture2D);
             _textures.Add(name, texture);
         }
-        foreach (var characterTexture in characterTextures)
+        foreach (var assetTexture in assetTextures)
         {
             var texture = _gl.GenTexture();
             _gl.BindTexture(TextureTarget.Texture2D, texture);
@@ -121,14 +340,14 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
-            fixed (byte* data = characterTexture.Pixels)
-                _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)characterTexture.Width, (uint)characterTexture.Height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
-            _textures.Add(characterTexture.Name, texture);
+            fixed (byte* data = assetTexture.Pixels)
+                _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)assetTexture.Width, (uint)assetTexture.Height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
+            _textures.Add(assetTexture.Name, texture);
         }
         _gl.BindTexture(TextureTarget.Texture2D, 0);
     }
 
-    private uint CreateProgram()
+    private uint CreateRoomProgram()
     {
         var vertexSource = "#version 330 core\n" + @"
 layout (location = 0) in vec3 aPosition;
@@ -143,7 +362,44 @@ void main() {
     vTexCoord = aTexCoord;
     vColor = aColor;
 }";
-        var fragmentSource = "#version 330 core\n" + @"
+        var fragmentSource = CreateFragmentShaderSource();
+        return LinkProgram(vertexSource, fragmentSource, "Laboratory");
+    }
+
+    private uint CreateSkinnedProgram()
+    {
+        var vertexSource = "#version 330 core\n" + @"
+layout (location = 0) in vec3 aPosition;
+layout (location = 1) in vec3 aNormal;
+layout (location = 2) in vec2 aTexCoord;
+layout (location = 3) in vec4 aJoints;
+layout (location = 4) in vec4 aWeights;
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform mat4 uModel;
+uniform mat4 uBones[24];
+uniform vec3 uColorFactor;
+uniform vec3 uEmissiveFactor;
+out vec2 vTexCoord;
+out vec3 vColor;
+void main() {
+    mat4 skin = aWeights.x * uBones[int(aJoints.x + 0.5)]
+              + aWeights.y * uBones[int(aJoints.y + 0.5)]
+              + aWeights.z * uBones[int(aJoints.z + 0.5)]
+              + aWeights.w * uBones[int(aJoints.w + 0.5)];
+    vec4 localPos = skin * vec4(aPosition, 1.0);
+    vec3 worldNormal = normalize((uModel * (skin * vec4(aNormal, 0.0))).xyz);
+    const vec3 keyLightDir = vec3(-0.3481553, 0.7957836, 0.4973647);
+    float diffuse = 0.48 + 0.52 * max(0.0, dot(worldNormal, keyLightDir));
+    vColor = clamp(max(uColorFactor * diffuse, uEmissiveFactor), 0.0, 1.0);
+    vTexCoord = aTexCoord;
+    gl_Position = uProjection * uView * uModel * localPos;
+}";
+        var fragmentSource = CreateSkinnedFragmentShaderSource();
+        return LinkProgram(vertexSource, fragmentSource, "Laboratory skinned");
+    }
+
+    private static string CreateFragmentShaderSource() => "#version 330 core\n" + @"
 uniform sampler2D uTexture;
 uniform bool uUseTexture;
 uniform bool uTransparent;
@@ -154,8 +410,29 @@ void main() {
     vec4 texel = uUseTexture ? texture(uTexture, vTexCoord) : vec4(1.0);
     FragColor = vec4(vColor * texel.rgb, uTransparent ? texel.a : 1.0);
 }";
-        var vertex = CompileShader(ShaderType.VertexShader, vertexSource);
-        var fragment = CompileShader(ShaderType.FragmentShader, fragmentSource);
+
+    private static string CreateSkinnedFragmentShaderSource() => "#version 330 core\n" + @"
+uniform sampler2D uTexture;
+uniform bool uUseTexture;
+uniform int uAlphaMode;
+uniform float uAlphaFactor;
+in vec2 vTexCoord;
+in vec3 vColor;
+out vec4 FragColor;
+void main() {
+    vec4 texel = uUseTexture ? texture(uTexture, vTexCoord) : vec4(1.0);
+    float alpha = texel.a * uAlphaFactor;
+    if (uAlphaMode == 1 && alpha < 0.5)
+        discard;
+    if (uAlphaMode == 2 && (alpha < 0.02 || alpha >= 0.5))
+        discard;
+    FragColor = vec4(vColor * texel.rgb, uAlphaMode == 2 ? alpha : 1.0);
+}";
+
+    private uint LinkProgram(string vertexSource, string fragmentSource, string label)
+    {
+        var vertex = CompileShader(ShaderType.VertexShader, vertexSource, label);
+        var fragment = CompileShader(ShaderType.FragmentShader, fragmentSource, label);
         var program = _gl.CreateProgram();
         _gl.AttachShader(program, vertex);
         _gl.AttachShader(program, fragment);
@@ -169,12 +446,12 @@ void main() {
         {
             var log = _gl.GetProgramInfoLog(program);
             _gl.DeleteProgram(program);
-            throw new InvalidOperationException($"Laboratory shader linking failed: {log}");
+            throw new InvalidOperationException($"{label} shader linking failed: {log}");
         }
         return program;
     }
 
-    private uint CompileShader(ShaderType type, string source)
+    private uint CompileShader(ShaderType type, string source, string label)
     {
         var shader = _gl.CreateShader(type);
         _gl.ShaderSource(shader, source);
@@ -184,15 +461,28 @@ void main() {
             return shader;
         var log = _gl.GetShaderInfoLog(shader);
         _gl.DeleteShader(shader);
-        throw new InvalidOperationException($"Laboratory {type} compilation failed: {log}");
+        throw new InvalidOperationException($"{label} {type} compilation failed: {log}");
     }
 
     public void Dispose()
     {
         foreach (var texture in _textures.Values)
             _gl.DeleteTexture(texture);
-        _gl.DeleteBuffer(_vbo);
-        _gl.DeleteVertexArray(_vao);
-        _gl.DeleteProgram(_program);
+        foreach (var model in _gpuModels.Values)
+        {
+            foreach (var chunk in model.Chunks)
+            {
+                _gl.DeleteBuffer(chunk.Ibo);
+                _gl.DeleteBuffer(chunk.Vbo);
+                _gl.DeleteVertexArray(chunk.Vao);
+            }
+        }
+        _gl.DeleteBuffer(_roomVbo);
+        _gl.DeleteVertexArray(_roomVao);
+        _gl.DeleteProgram(_skinProgram);
+        _gl.DeleteProgram(_roomProgram);
     }
+
+    private readonly record struct GpuSkinnedChunk(uint Vao, uint Vbo, uint Ibo, LaboratorySkinnedBatch[] Batches);
+    private sealed record GpuSkinnedModel(GpuSkinnedChunk[] Chunks, bool HasTransparentBatches);
 }

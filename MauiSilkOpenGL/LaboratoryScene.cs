@@ -10,16 +10,22 @@ public sealed class LaboratoryModel
     private const float DoorHalfWidth = 2f;
     private static readonly (Vector2 Center, Vector2 HalfSize)[] Obstacles =
     [
-        (new Vector2(-7f, -10.6f), new Vector2(1.7f, 0.9f)),
-        (new Vector2(0f, -10.6f), new Vector2(1.7f, 0.9f)),
-        (new Vector2(7f, -10.6f), new Vector2(1.7f, 0.9f)),
+        (new Vector2(-7f, -10.6f), new Vector2(1.75f, 0.9f)),
+        (new Vector2(0f, -10.6f), new Vector2(1.75f, 0.9f)),
+        (new Vector2(7f, -10.6f), new Vector2(1.75f, 0.9f)),
         (new Vector2(-9.1f, 1.5f), new Vector2(1f, 2f)),
         (new Vector2(9.1f, 1.5f), new Vector2(1f, 2f)),
         (new Vector2(-9.1f, -1.1f), new Vector2(0.85f, 0.55f)),
         (new Vector2(9.1f, -1.1f), new Vector2(0.85f, 0.55f)),
-        (new Vector2(-5.2f, -3.2f), new Vector2(0.9f, 0.42f)),
-        (new Vector2(0f, -3.2f), new Vector2(0.9f, 0.42f)),
-        (new Vector2(5.2f, -3.2f), new Vector2(0.9f, 0.42f))
+        (new Vector2(-5.2f, -3.2f), new Vector2(0.95f, 0.50f)),
+        (new Vector2(0f, -3.2f), new Vector2(0.95f, 0.50f)),
+        (new Vector2(5.2f, -3.2f), new Vector2(0.95f, 0.50f)),
+        (new Vector2(-9.4f, -7.2f), new Vector2(0.90f, 0.90f)),
+        (new Vector2(9.4f, -7.2f), new Vector2(0.90f, 0.90f)),
+        (new Vector2(-11.2f, -5.2f), new Vector2(0.65f, 0.70f)),
+        (new Vector2(11.2f, -5.2f), new Vector2(0.65f, 0.70f)),
+        (new Vector2(-9.6f, 7.6f), new Vector2(0.75f, 0.75f)),
+        (new Vector2(9.6f, 7.6f), new Vector2(0.75f, 0.75f))
     ];
     private readonly object _sync = new();
     private Vector2 _position;
@@ -110,6 +116,13 @@ internal readonly record struct LaboratoryMesh(
     LaboratoryMeshBatch[] Batches,
     LaboratoryCharacterTexture[] CharacterTextures);
 
+internal sealed record LaboratorySceneData(
+    float[] RoomVertices,
+    LaboratoryMeshBatch[] RoomBatches,
+    LaboratoryPropInstance[] Props,
+    LaboratoryCharacterInstance[] Characters,
+    LaboratoryCharacterTexture[] AssetTextures);
+
 internal static class LaboratoryScene
 {
     // Scene dimensions, movement distances, and character geometry are in meters.
@@ -121,6 +134,55 @@ internal static class LaboratoryScene
     private const float DefaultCharacterSpacing = 2.7f;
     private const float MaxCharacterRowSpan = 13.0f;
     private static readonly float[] CharacterRowZ = [0f, -1.7f, -5.0f, -6.8f, -8.6f, 2.0f, 7.0f, 8.8f];
+
+    public static LaboratorySceneData CreateScene()
+    {
+        var vertices = new List<float>(4_000);
+        var batches = new List<LaboratoryMeshBatch>();
+
+        AddRoomShell(vertices, batches);
+
+        var (props, propTextures) = LaboratoryProps.LoadAll();
+        var weaponModels = LaboratoryWeapon.LoadAllSkinned();
+        var characterModels = LaboratoryCharacterModel.LoadAllSkinned(
+            staticBoneRotationsForAsset: assetPath =>
+                weaponModels.Length > 0 && LaboratoryWeapon.ShouldAttachWeapon(assetPath)
+                    ? LaboratoryWeapon.RightHandFingerPose
+                    : null);
+
+        var assetTextures = characterModels.SelectMany(model => model.Textures)
+            .Concat(weaponModels.SelectMany(model => model.Textures))
+            .Concat(propTextures)
+            .ToArray();
+
+        var positions = GetCharacterPositions(characterModels.Length);
+        var patrolHalfDistance = characterModels.Length <= DefaultCharactersPerRow ? 1.25f : 0.55f;
+        var characters = new LaboratoryCharacterInstance[characterModels.Length];
+        var armedIndex = 0;
+        for (var index = 0; index < characterModels.Length; index++)
+        {
+            var model = characterModels[index];
+            var isLabCharacter = LaboratoryWeapon.ShouldAttachWeapon(model.AssetPath);
+            LaboratorySkinnedModel? weapon = null;
+            if (isLabCharacter &&
+                weaponModels.Length > 0 &&
+                model.RightHandBoneIndex >= 0 &&
+                model.RightHandWeaponLocal.HasValue)
+            {
+                weapon = weaponModels[armedIndex++ % weaponModels.Length];
+            }
+
+            characters[index] = new LaboratoryCharacterInstance(
+                model,
+                weapon,
+                positions[index],
+                isLabCharacter ? patrolHalfDistance : 0f,
+                PhaseOffset: index * 2.85f,
+                ShouldWalk: isLabCharacter);
+        }
+
+        return new LaboratorySceneData(vertices.ToArray(), batches.ToArray(), props, characters, assetTextures);
+    }
 
     public static LaboratoryMesh CreateMesh()
     {
@@ -136,39 +198,7 @@ internal static class LaboratoryScene
             .Concat(weaponAssets.SelectMany(asset => asset.Textures))
             .ToArray();
 
-        AddQuad(vertices, batches,
-            new Vector3(-RoomHalfSize, 0, -RoomHalfSize),
-            new Vector3(RoomHalfSize, 0, -RoomHalfSize),
-            new Vector3(RoomHalfSize, 0, RoomHalfSize),
-            new Vector3(-RoomHalfSize, 0, RoomHalfSize),
-            Vector3.One, "floor");
-        AddQuad(vertices, batches,
-            new Vector3(-RoomHalfSize, 0, -RoomHalfSize),
-            new Vector3(-RoomHalfSize, 0, RoomHalfSize),
-            new Vector3(-RoomHalfSize, RoomHeight, RoomHalfSize),
-            new Vector3(-RoomHalfSize, RoomHeight, -RoomHalfSize),
-            Vector3.One, "wall");
-        AddQuad(vertices, batches,
-            new Vector3(RoomHalfSize, 0, RoomHalfSize),
-            new Vector3(RoomHalfSize, 0, -RoomHalfSize),
-            new Vector3(RoomHalfSize, RoomHeight, -RoomHalfSize),
-            new Vector3(RoomHalfSize, RoomHeight, RoomHalfSize),
-            Vector3.One, "wall");
-        AddQuad(vertices, batches,
-            new Vector3(-RoomHalfSize, 0, -RoomHalfSize),
-            new Vector3(RoomHalfSize, 0, -RoomHalfSize),
-            new Vector3(RoomHalfSize, RoomHeight, -RoomHalfSize),
-            new Vector3(-RoomHalfSize, RoomHeight, -RoomHalfSize),
-            Vector3.One, "wall");
-        AddFrontWall(vertices, batches);
-        AddQuad(vertices, batches,
-            new Vector3(-RoomHalfSize, RoomHeight, -RoomHalfSize),
-            new Vector3(RoomHalfSize, RoomHeight, -RoomHalfSize),
-            new Vector3(RoomHalfSize, RoomHeight, RoomHalfSize),
-            new Vector3(-RoomHalfSize, RoomHeight, RoomHalfSize),
-            Vector3.One, "wall");
-
-        AddLaboratoryFurnishings(vertices, batches);
+        AddRoomGeometry(vertices, batches);
 
         var armedIndex = 0;
         var characterPositions = GetCharacterPositions(characterAssets.Length);
@@ -187,6 +217,140 @@ internal static class LaboratoryScene
         }
 
         return new LaboratoryMesh(vertices.ToArray(), batches.ToArray(), characterTextures);
+    }
+
+    private static void AddRoomGeometry(List<float> vertices, List<LaboratoryMeshBatch> batches)
+    {
+        AddRoomShell(vertices, batches);
+        AddLaboratoryFurnishings(vertices, batches);
+    }
+
+    private static void AddRoomShell(List<float> vertices, List<LaboratoryMeshBatch> batches)
+    {
+        // Subdivided floor with soft corner ambient occlusion and central overhead light falloff.
+        const int floorGrid = 6;
+        var step = (RoomHalfSize * 2f) / floorGrid;
+        var floorStart = vertices.Count / FloatsPerVertex;
+        for (var gz = 0; gz < floorGrid; gz++)
+        for (var gx = 0; gx < floorGrid; gx++)
+        {
+            var x0 = -RoomHalfSize + gx * step;
+            var x1 = x0 + step;
+            var z0 = -RoomHalfSize + gz * step;
+            var z1 = z0 + step;
+            var a = new Vector3(x0, 0f, z0);
+            var b = new Vector3(x1, 0f, z0);
+            var c = new Vector3(x1, 0f, z1);
+            var d = new Vector3(x0, 0f, z1);
+            AddShadedTexturedQuad(vertices,
+                a, new Vector2((x0 + RoomHalfSize) / 4f, (z0 + RoomHalfSize) / 4f), FloorVertexColor(x0, z0),
+                b, new Vector2((x1 + RoomHalfSize) / 4f, (z0 + RoomHalfSize) / 4f), FloorVertexColor(x1, z0),
+                c, new Vector2((x1 + RoomHalfSize) / 4f, (z1 + RoomHalfSize) / 4f), FloorVertexColor(x1, z1),
+                d, new Vector2((x0 + RoomHalfSize) / 4f, (z1 + RoomHalfSize) / 4f), FloorVertexColor(x0, z1));
+        }
+        AddBatch(batches, "floor", floorStart, vertices.Count / FloatsPerVertex);
+
+        // Walls mapped vertically v = y / RoomHeight so baseboards, dado stripe, and cornices align continuously.
+        AddWallQuad(vertices, batches,
+            new Vector3(-RoomHalfSize, 0f, -RoomHalfSize),
+            new Vector3(-RoomHalfSize, 0f, RoomHalfSize),
+            0f, RoomHeight, new Vector3(0.88f, 0.90f, 0.92f));
+        AddWallQuad(vertices, batches,
+            new Vector3(RoomHalfSize, 0f, RoomHalfSize),
+            new Vector3(RoomHalfSize, 0f, -RoomHalfSize),
+            0f, RoomHeight, new Vector3(0.96f, 0.97f, 0.98f));
+        AddWallQuad(vertices, batches,
+            new Vector3(-RoomHalfSize, 0f, -RoomHalfSize),
+            new Vector3(RoomHalfSize, 0f, -RoomHalfSize),
+            0f, RoomHeight, new Vector3(0.94f, 0.95f, 0.96f));
+        AddFrontWall(vertices, batches);
+
+        // Suspended acoustic ceiling grid with recessed overhead fluorescent troffers.
+        var ceilingStart = vertices.Count / FloatsPerVertex;
+        for (var gz = 0; gz < floorGrid; gz++)
+        for (var gx = 0; gx < floorGrid; gx++)
+        {
+            var x0 = -RoomHalfSize + gx * step;
+            var x1 = x0 + step;
+            var z0 = -RoomHalfSize + gz * step;
+            var z1 = z0 + step;
+            var a = new Vector3(x0, RoomHeight, z0);
+            var b = new Vector3(x1, RoomHeight, z0);
+            var c = new Vector3(x1, RoomHeight, z1);
+            var d = new Vector3(x0, RoomHeight, z1);
+            AddShadedTexturedQuad(vertices,
+                a, new Vector2((x0 + RoomHalfSize) / 4f, (z0 + RoomHalfSize) / 4f), CeilingVertexColor(x0, z0),
+                b, new Vector2((x1 + RoomHalfSize) / 4f, (z0 + RoomHalfSize) / 4f), CeilingVertexColor(x1, z0),
+                c, new Vector2((x1 + RoomHalfSize) / 4f, (z1 + RoomHalfSize) / 4f), CeilingVertexColor(x1, z1),
+                d, new Vector2((x0 + RoomHalfSize) / 4f, (z1 + RoomHalfSize) / 4f), CeilingVertexColor(x0, z1));
+        }
+        AddBatch(batches, "ceiling", ceilingStart, vertices.Count / FloatsPerVertex);
+    }
+
+    private static Vector3 FloorVertexColor(float x, float z)
+    {
+        var wallDist = MathF.Min(RoomHalfSize - MathF.Abs(x), RoomHalfSize - MathF.Abs(z));
+        var edgeAo = Math.Clamp(0.70f + wallDist * 0.085f, 0.70f, 1.0f);
+        var centerBoost = 1.0f - Math.Clamp((x * x + z * z) / (RoomHalfSize * RoomHalfSize * 2.2f), 0f, 0.14f);
+        var shade = edgeAo * centerBoost;
+        return new Vector3(shade, shade * 1.01f, shade * 1.02f);
+    }
+
+    private static Vector3 CeilingVertexColor(float x, float z)
+    {
+        var wallDist = MathF.Min(RoomHalfSize - MathF.Abs(x), RoomHalfSize - MathF.Abs(z));
+        var edgeAo = Math.Clamp(0.84f + wallDist * 0.05f, 0.84f, 1.0f);
+        return new Vector3(edgeAo, edgeAo, edgeAo);
+    }
+
+    private static void AddWallQuad(
+        List<float> vertices,
+        List<LaboratoryMeshBatch> batches,
+        Vector3 bottomLeft,
+        Vector3 bottomRight,
+        float y0,
+        float y1,
+        Vector3 wallTint,
+        float uStart = 0f)
+    {
+        var start = vertices.Count / FloatsPerVertex;
+        var span = Vector3.Distance(bottomLeft, bottomRight);
+        var u0 = uStart;
+        var u1 = uStart + span / 4f;
+        var v0 = y0 / RoomHeight;
+        var v1 = y1 / RoomHeight;
+
+        var a = new Vector3(bottomLeft.X, y0, bottomLeft.Z);
+        var b = new Vector3(bottomRight.X, y0, bottomRight.Z);
+        var c = new Vector3(bottomRight.X, y1, bottomRight.Z);
+        var d = new Vector3(bottomLeft.X, y1, bottomLeft.Z);
+
+        var bottomShade = y0 <= 0.01f ? 0.78f : 0.94f;
+        var topShade = y1 >= RoomHeight - 0.01f ? 0.84f : 0.96f;
+        var cBottom = wallTint * bottomShade;
+        var cTop = wallTint * topShade;
+
+        AddShadedTexturedQuad(vertices,
+            a, new Vector2(u0, v0), cBottom,
+            b, new Vector2(u1, v0), cBottom,
+            c, new Vector2(u1, v1), cTop,
+            d, new Vector2(u0, v1), cTop);
+        AddBatch(batches, "wall", start, vertices.Count / FloatsPerVertex);
+    }
+
+    private static void AddShadedTexturedQuad(
+        List<float> vertices,
+        Vector3 a, Vector2 uvA, Vector3 colA,
+        Vector3 b, Vector2 uvB, Vector3 colB,
+        Vector3 c, Vector2 uvC, Vector3 colC,
+        Vector3 d, Vector2 uvD, Vector3 colD)
+    {
+        AddVertex(vertices, a, uvA, colA);
+        AddVertex(vertices, b, uvB, colB);
+        AddVertex(vertices, c, uvC, colC);
+        AddVertex(vertices, a, uvA, colA);
+        AddVertex(vertices, c, uvC, colC);
+        AddVertex(vertices, d, uvD, colD);
     }
 
     internal static Vector3[] GetCharacterPositions(int count)
@@ -222,29 +386,30 @@ internal static class LaboratoryScene
         const float doorHalfWidth = 2f;
         const float doorHeight = 2.5f;
         var z = RoomHalfSize;
-        AddQuad(vertices, batches,
-            new Vector3(-RoomHalfSize, 0, z), new Vector3(-doorHalfWidth, 0, z),
-            new Vector3(-doorHalfWidth, doorHeight, z), new Vector3(-RoomHalfSize, doorHeight, z),
-            Vector3.One, "wall");
-        AddQuad(vertices, batches,
-            new Vector3(doorHalfWidth, 0, z), new Vector3(RoomHalfSize, 0, z),
-            new Vector3(RoomHalfSize, doorHeight, z), new Vector3(doorHalfWidth, doorHeight, z),
-            Vector3.One, "wall");
-        AddQuad(vertices, batches,
-            new Vector3(-RoomHalfSize, doorHeight, z), new Vector3(RoomHalfSize, doorHeight, z),
-            new Vector3(RoomHalfSize, RoomHeight, z), new Vector3(-RoomHalfSize, RoomHeight, z),
-            Vector3.One, "wall");
+        var frontTint = new Vector3(0.86f, 0.88f, 0.90f);
 
-        var frame = new Vector3(0.23f, 0.24f, 0.21f);
-        AddBox(vertices, batches, new Vector3(-doorHalfWidth, doorHeight / 2f, z - 0.12f), new Vector3(0.2f, doorHeight, 0.24f), frame);
-        AddBox(vertices, batches, new Vector3(doorHalfWidth, doorHeight / 2f, z - 0.12f), new Vector3(0.2f, doorHeight, 0.24f), frame);
-        AddBox(vertices, batches, new Vector3(0, doorHeight, z - 0.12f), new Vector3(doorHalfWidth * 2f + 0.2f, 0.2f, 0.24f), frame);
+        AddWallQuad(vertices, batches,
+            new Vector3(-RoomHalfSize, 0f, z), new Vector3(-doorHalfWidth, 0f, z),
+            0f, doorHeight, frontTint, uStart: 0f);
+        AddWallQuad(vertices, batches,
+            new Vector3(doorHalfWidth, 0f, z), new Vector3(RoomHalfSize, 0f, z),
+            0f, doorHeight, frontTint, uStart: (RoomHalfSize + doorHalfWidth) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(-RoomHalfSize, 0f, z), new Vector3(RoomHalfSize, 0f, z),
+            doorHeight, RoomHeight, frontTint, uStart: 0f);
 
-        var door = new Vector3(0.19f, 0.16f, 0.13f);
+        // Industrial steel doorway frame and heavy open double doors with directional shading.
+        var frame = new Vector4(0.24f, 0.27f, 0.28f, 1f);
+        AddLitBox(vertices, batches, new Vector3(-doorHalfWidth, doorHeight / 2f, z - 0.12f), new Vector3(0.22f, doorHeight, 0.26f), frame);
+        AddLitBox(vertices, batches, new Vector3(doorHalfWidth, doorHeight / 2f, z - 0.12f), new Vector3(0.22f, doorHeight, 0.26f), frame);
+        AddLitBox(vertices, batches, new Vector3(0f, doorHeight + 0.08f, z - 0.12f), new Vector3(doorHalfWidth * 2f + 0.28f, 0.22f, 0.28f), frame);
+
+        var door = new Vector4(0.22f, 0.24f, 0.26f, 1f);
+        var handle = new Vector4(0.68f, 0.72f, 0.75f, 1f);
         foreach (var side in new[] { -1f, 1f })
         {
-            AddBox(vertices, batches, new Vector3(side * (doorHalfWidth - 0.12f), doorHeight / 2f, z - 0.72f), new Vector3(0.12f, doorHeight - 0.08f, 1.35f), door);
-            AddBox(vertices, batches, new Vector3(side * (doorHalfWidth - 0.2f), 1.2f, z - 0.12f), new Vector3(0.06f, 0.12f, 0.1f), new Vector3(0.45f, 0.39f, 0.25f));
+            AddLitBox(vertices, batches, new Vector3(side * (doorHalfWidth - 0.12f), doorHeight / 2f, z - 0.76f), new Vector3(0.11f, doorHeight - 0.06f, 1.38f), door);
+            AddLitBox(vertices, batches, new Vector3(side * (doorHalfWidth - 0.20f), 1.15f, z - 0.24f), new Vector3(0.05f, 0.26f, 0.06f), handle);
         }
     }
 
@@ -253,28 +418,201 @@ internal static class LaboratoryScene
         width = size;
         height = size;
         var pixels = new byte[size * size * 4];
+        if (name == "floor")
+            GenerateFloorTexture(pixels, size);
+        else if (name == "ceiling")
+            GenerateCeilingTexture(pixels, size);
+        else
+            GenerateWallTexture(pixels, size);
+        return pixels;
+    }
+
+    private static void GenerateFloorTexture(byte[] pixels, int size)
+    {
+        const int tiles = 4;
+        var tileSize = size / (float)tiles;
         for (var y = 0; y < size; y++)
         for (var x = 0; x < size; x++)
         {
-            var broadStain = ValueNoise(x * 3f / size, y * 3f / size, 17, 3);
-            var fineStain = ValueNoise(x * 13f / size, y * 13f / size, 41, 13);
-            var grain = ValueNoise(x * 37f / size, y * 37f / size, 83, 37) - 0.5f;
-            var staining = Math.Clamp((0.58f - broadStain) * 0.8f + (0.48f - fineStain) * 0.32f, 0f, 0.45f);
-            var shade = Math.Clamp(0.82f + (broadStain - 0.5f) * 0.45f + grain * 0.16f - staining * 0.55f, 0.35f, 1.05f);
-            var baseColor = name == "floor"
-                ? new Vector3(86f, 83f, 73f)
-                : new Vector3(102f, 103f, 91f);
-            var color = baseColor * shade;
-            if (name == "wall")
-                color *= 1f - Math.Clamp((y / (float)size - 0.72f) * 0.12f, 0f, 0.1f);
+            var u = x / (float)size;
+            var v = y / (float)size;
+            var tileX = (int)(x / tileSize);
+            var tileY = (int)(y / tileSize);
+            var localX = x - tileX * tileSize;
+            var localY = y - tileY * tileSize;
+            var edgeDist = MathF.Min(MathF.Min(localX, tileSize - 1f - localX), MathF.Min(localY, tileSize - 1f - localY));
 
-            var offset = (y * size + x) * 4;
-            pixels[offset] = (byte)Math.Clamp(color.X, 0f, 255f);
-            pixels[offset + 1] = (byte)Math.Clamp(color.Y, 0f, 255f);
-            pixels[offset + 2] = (byte)Math.Clamp(color.Z, 0f, 255f);
-            pixels[offset + 3] = 255;
+            var broad = ValueNoise(u * 3f, v * 3f, 17, 3);
+            var medium = ValueNoise(u * 11f, v * 11f, 41, 11);
+            var fine = ValueNoise(u * 37f, v * 37f, 83, 37);
+            var micro = ValueNoise(u * 97f, v * 97f, 131, 97);
+
+            var tileTone = 0.91f + 0.16f * HashNoise(tileX, tileY, 211, tiles);
+            var scuff = Math.Clamp((0.46f - broad) * 0.55f + (0.45f - medium) * 0.25f, 0f, 0.28f);
+            var aggregate = (fine - 0.5f) * 0.10f + (micro - 0.5f) * 0.08f;
+
+            var shade = tileTone * (0.90f + (broad - 0.5f) * 0.16f + aggregate - scuff);
+            if (edgeDist < 2.2f)
+                shade *= 0.36f;
+            else if (edgeDist < 4.0f)
+                shade *= (localX < 4.0f || localY < 4.0f) ? 1.07f : 0.86f;
+
+            var r = (106f + (broad - 0.5f) * 14f) * shade;
+            var g = (110f + (medium - 0.5f) * 10f) * shade;
+            var b = (108f - scuff * 24f) * shade;
+
+            WritePixel(pixels, (y * size + x) * 4, r, g, b);
         }
-        return pixels;
+    }
+
+    private static void GenerateWallTexture(byte[] pixels, int size)
+    {
+        const int panels = 4;
+        var panelWidth = size / (float)panels;
+        for (var y = 0; y < size; y++)
+        for (var x = 0; x < size; x++)
+        {
+            var u = x / (float)size;
+            var v = y / (float)size;
+            var panelX = (int)(x / panelWidth);
+            var localX = x - panelX * panelWidth;
+            var panelEdge = MathF.Min(localX, panelWidth - 1f - localX);
+
+            var broad = ValueNoise(u * 4f, v * 4f, 29, 4);
+            var medium = ValueNoise(u * 14f, v * 14f, 67, 14);
+            var fine = ValueNoise(u * 48f, v * 48f, 109, 48);
+            var streak = ValueNoise(u * 24f, v * 4f, 173, 24);
+            var panelTone = 0.94f + 0.10f * HashNoise(panelX, 0, 307, panels);
+
+            Vector3 baseColor;
+            if (v < 0.055f)
+            {
+                baseColor = new Vector3(44f, 48f, 50f) * (0.90f + 0.15f * fine);
+            }
+            else if (v < 0.295f)
+            {
+                var grime = Math.Clamp((0.14f - v) * 1.4f, 0f, 0.20f);
+                baseColor = new Vector3(76f, 84f, 86f) * panelTone * (0.94f - grime + (medium - 0.5f) * 0.12f + (fine - 0.5f) * 0.07f);
+            }
+            else if (v < 0.328f)
+            {
+                var centerDist = MathF.Abs(v - 0.311f);
+                baseColor = centerDist < 0.008f
+                    ? new Vector3(62f, 118f, 124f) * (0.86f + 0.20f * medium)
+                    : new Vector3(52f, 57f, 60f);
+            }
+            else if (v > 0.955f)
+            {
+                baseColor = new Vector3(62f, 66f, 68f) * (0.88f + 0.12f * fine);
+            }
+            else
+            {
+                var waterStain = Math.Clamp((0.52f - streak) * 0.45f * Math.Clamp((v - 0.55f) * 2.2f, 0f, 1f), 0f, 0.24f);
+                var shade = panelTone * (0.94f + (broad - 0.5f) * 0.14f + (medium - 0.5f) * 0.09f + (fine - 0.5f) * 0.07f - waterStain);
+                baseColor = new Vector3(132f, 136f, 130f) * shade;
+
+                var hSeam = MathF.Abs(v - 0.65f) * size;
+                if (hSeam < 1.8f)
+                    baseColor *= 0.48f;
+                else if (hSeam < 3.4f)
+                    baseColor *= v > 0.65f ? 1.06f : 0.88f;
+            }
+
+            if (v >= 0.055f && v <= 0.955f)
+            {
+                if (panelEdge < 2.0f)
+                    baseColor *= 0.46f;
+                else if (panelEdge < 3.8f)
+                    baseColor *= localX < 4.0f ? 1.05f : 0.88f;
+
+                if (panelEdge > 6.5f && panelEdge < 11.5f)
+                {
+                    var rivetY1 = MathF.Abs(v - 0.365f) * size;
+                    var rivetY2 = MathF.Abs(v - 0.915f) * size;
+                    var rivetDist = MathF.Min(rivetY1, rivetY2);
+                    var dx = panelEdge - 9.0f;
+                    if (dx * dx + rivetDist * rivetDist < 4.5f)
+                        baseColor *= 0.55f;
+                }
+            }
+
+            WritePixel(pixels, (y * size + x) * 4, baseColor.X, baseColor.Y, baseColor.Z);
+        }
+    }
+
+    private static void GenerateCeilingTexture(byte[] pixels, int size)
+    {
+        const int tiles = 4;
+        var tileSize = size / (float)tiles;
+        for (var y = 0; y < size; y++)
+        for (var x = 0; x < size; x++)
+        {
+            var u = x / (float)size;
+            var v = y / (float)size;
+            var tileX = (int)(x / tileSize);
+            var tileY = (int)(y / tileSize);
+            var localX = x - tileX * tileSize;
+            var localY = y - tileY * tileSize;
+            var edgeDist = MathF.Min(MathF.Min(localX, tileSize - 1f - localX), MathF.Min(localY, tileSize - 1f - localY));
+
+            var isLightTile = (tileX == 1 && tileY == 1) || (tileX == 3 && tileY == 3);
+            Vector3 color;
+            if (edgeDist < 3.2f)
+            {
+                color = new Vector3(72f, 77f, 80f);
+            }
+            else if (isLightTile)
+            {
+                if (edgeDist < 8.5f)
+                {
+                    color = new Vector3(96f, 104f, 108f);
+                }
+                else
+                {
+                    var louver = ((int)(localX / 10f) % 2 == 0) ? 0.96f : 1.0f;
+                    var centerGlow = 1.0f - 0.10f * MathF.Abs((localY / tileSize) - 0.5f);
+                    color = new Vector3(212f, 234f, 240f) * louver * centerGlow;
+                }
+            }
+            else
+            {
+                var stain = ValueNoise(u * 5f, v * 5f, 53, 5);
+                var grain = ValueNoise(u * 64f, v * 64f, 139, 64);
+                var pin = HashNoise(x / 3, y / 3, 277, size / 3) < 0.08f ? 0.72f : 1.0f;
+                var tileTone = 0.92f + 0.10f * HashNoise(tileX, tileY, 193, tiles);
+                var shade = tileTone * pin * (0.86f + (stain - 0.5f) * 0.18f + (grain - 0.5f) * 0.08f);
+                color = new Vector3(118f, 121f, 115f) * shade;
+            }
+
+            WritePixel(pixels, (y * size + x) * 4, color.X, color.Y, color.Z);
+        }
+    }
+
+    private static void WritePixel(byte[] pixels, int offset, float r, float g, float b)
+    {
+        pixels[offset] = (byte)Math.Clamp(r, 0f, 255f);
+        pixels[offset + 1] = (byte)Math.Clamp(g, 0f, 255f);
+        pixels[offset + 2] = (byte)Math.Clamp(b, 0f, 255f);
+        pixels[offset + 3] = 255;
+    }
+
+    private static void AddLitBox(List<float> vertices, List<LaboratoryMeshBatch> batches, Vector3 center, Vector3 size, Vector4 colorFactor)
+    {
+        var half = size * 0.5f;
+        var p000 = center + new Vector3(-half.X, -half.Y, -half.Z);
+        var p001 = center + new Vector3(-half.X, -half.Y, half.Z);
+        var p010 = center + new Vector3(-half.X, half.Y, -half.Z);
+        var p011 = center + new Vector3(-half.X, half.Y, half.Z);
+        var p100 = center + new Vector3(half.X, -half.Y, -half.Z);
+        var p101 = center + new Vector3(half.X, -half.Y, half.Z);
+        var p110 = center + new Vector3(half.X, half.Y, -half.Z);
+        var p111 = center + new Vector3(half.X, half.Y, half.Z);
+        AddQuad(vertices, batches, p000, p100, p110, p010, LaboratoryCharacterModel.GetLitColor(-Vector3.UnitZ, colorFactor));
+        AddQuad(vertices, batches, p101, p001, p011, p111, LaboratoryCharacterModel.GetLitColor(Vector3.UnitZ, colorFactor));
+        AddQuad(vertices, batches, p001, p000, p010, p011, LaboratoryCharacterModel.GetLitColor(-Vector3.UnitX, colorFactor));
+        AddQuad(vertices, batches, p100, p101, p111, p110, LaboratoryCharacterModel.GetLitColor(Vector3.UnitX, colorFactor));
+        AddQuad(vertices, batches, p010, p110, p111, p011, LaboratoryCharacterModel.GetLitColor(Vector3.UnitY, colorFactor));
+        AddQuad(vertices, batches, p001, p101, p100, p000, LaboratoryCharacterModel.GetLitColor(-Vector3.UnitY, colorFactor));
     }
 
     private static void AddLaboratoryFurnishings(List<float> vertices, List<LaboratoryMeshBatch> batches)

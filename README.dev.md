@@ -58,3 +58,10 @@ The lab scene also discovers every `*.glb` file packaged in `MauiSilkOpenGL/Reso
   - `+Z` pointing forward along the barrel, `+Y` pointing up (sights/top), `+X` across the weapon's width.
   - Authored in meters (models within `0.08m`–`1.60m` keep their exact scale; out-of-range exports are auto-scaled to `0.45m`).
   - Materials support `baseColorFactor`, embedded `baseColorTexture`, `alphaMode: "BLEND"`, and `emissiveFactor`.
+
+## 5. Laboratory Furniture & Props (`Resources/Raw/LabProps/*.glb`)
+
+All furniture and equipment in the laboratory are loaded at runtime from `MauiSilkOpenGL/Resources/Raw/LabProps/` via `LaboratoryProps.LoadAll()`:
+
+- Built-in props (`lab_workstation.glb`, `lab_desk_pc.glb`, `lab_chair.glb`, `lab_exam_table.glb`, `lab_cabinet.glb`, `lab_bio_pod.glb`, `lab_server_rack.glb`, `lab_crate.glb`) are instanced at curated room positions matching `LaboratoryModel.Obstacles`.
+- Any additional custom `.glb` dropped into `Resources/Raw/LabProps/` is automatically discovered and placed along open perimeter slots in the lab (origin at floor center `Y = 0`, `+Z` front, meters).
