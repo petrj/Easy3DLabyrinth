@@ -25,6 +25,7 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private readonly LaboratoryPropInstance[] _props;
     private readonly LaboratoryCharacterInstance[] _characters;
     private readonly LaboratoryCharacterTexture[] _assetTextures;
+    private readonly bool _thirdPersonCamera;
     private readonly LaboratoryCharacterAnimator _animator = new();
     private readonly Stopwatch _animationClock = Stopwatch.StartNew();
     private readonly Matrix4x4[][] _frameCharacterBones;
@@ -67,6 +68,7 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
         _props = scene.Props;
         _characters = scene.Characters;
         _assetTextures = scene.AssetTextures;
+        _thirdPersonCamera = scene.HasPlayerCharacter;
         _frameCharacterBones = new Matrix4x4[_characters.Length][];
         for (var i = 0; i < _characters.Length; i++)
             _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
@@ -115,7 +117,7 @@ attribute vec4 aJoints;
 attribute vec4 aWeights;
 uniform mat4 uViewProjection;
 uniform mat4 uModel;
-uniform mat4 uBones[24];
+uniform mat4 uBones[28];
 uniform vec3 uColorFactor;
 uniform vec3 uEmissiveFactor;
 varying vec2 vTexCoord;
@@ -175,14 +177,11 @@ void main() {
         GLES20.GlDisable(CullFaceCapability);
         GLES20.GlClear(GLES20.GlColorBufferBit | GLES20.GlDepthBufferBit);
         var snapshot = _laboratory.CreateSnapshot();
-        var yaw = snapshot.Yaw * (MathF.PI / 180f);
-        var pitch = snapshot.Pitch * (MathF.PI / 180f);
-        var cosPitch = MathF.Cos(pitch);
-        var eyeX = snapshot.Position.X;
-        var eyeY = LaboratoryScene.PlayerEyeHeight;
-        var eyeZ = snapshot.Position.Y;
-        global::Android.Opengl.Matrix.SetLookAtM(_view, 0, eyeX, eyeY, eyeZ,
-            eyeX + MathF.Sin(yaw) * cosPitch, eyeY + MathF.Sin(pitch), eyeZ + MathF.Cos(yaw) * cosPitch, 0, 1, 0);
+        LaboratoryScene.ComputeCamera(snapshot, _thirdPersonCamera, out var camera, out var target);
+        global::Android.Opengl.Matrix.SetLookAtM(_view, 0,
+            camera.X, camera.Y, camera.Z,
+            target.X, target.Y, target.Z,
+            0, 1, 0);
         global::Android.Opengl.Matrix.MultiplyMM(_viewProjection, 0, _projection, 0, _view, 0);
 
         var elapsedSeconds = (float)_animationClock.Elapsed.TotalSeconds;
@@ -191,6 +190,7 @@ void main() {
             _animator.Evaluate(
                 _characters[i],
                 elapsedSeconds,
+                snapshot,
                 _frameCharacterBones[i],
                 out _frameCharacterWorlds[i],
                 out _frameWeaponWorlds[i]);

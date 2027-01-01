@@ -11,6 +11,13 @@ internal static class LaboratoryProps
     private const string PropsDirectory = "LabProps";
     private const float DegreesToRadians = MathF.PI / 180f;
 
+    public static readonly (Vector3 SeatPosition, float FacingYawDegrees)[] PcDeskSeats =
+    [
+        (new Vector3(-5.24f, 0f, -2.53f), 180f),
+        (new Vector3(-0.04f, 0f, -2.53f), 180f),
+        (new Vector3(5.16f, 0f, -2.53f), 180f)
+    ];
+
     private static readonly Dictionary<string, (Vector3 Position, float YawDegrees)[]> CuratedLayouts =
         new(StringComparer.OrdinalIgnoreCase)
         {
@@ -28,9 +35,9 @@ internal static class LaboratoryProps
             ],
             ["lab_chair.glb"] =
             [
-                (new Vector3(-4.65f, 0f, -2.32f), 156f),
-                (new Vector3(0.52f, 0f, -2.34f), 196f),
-                (new Vector3(5.70f, 0f, -2.36f), 162f)
+                (new Vector3(-5.24f, 0f, -2.44f), 180f),
+                (new Vector3(-0.04f, 0f, -2.44f), 180f),
+                (new Vector3(5.16f, 0f, -2.44f), 180f)
             ],
             ["lab_exam_table.glb"] =
             [

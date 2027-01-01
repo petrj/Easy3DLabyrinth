@@ -143,22 +143,8 @@ public class SilkGlWindow : IDisposable
 
                 if (SceneMode == GameSceneMode.Laboratory)
                 {
-                    switch (key)
-                    {
-                        case Key.W:
-                        case Key.Up: Laboratory.MoveForward(0.1f); break;
-                        case Key.S:
-                        case Key.Down: Laboratory.MoveForward(-0.1f); break;
-                        case Key.A: Laboratory.MoveSideways(0.18f); break;
-                        case Key.D: Laboratory.MoveSideways(-0.18f); break;
-                        case Key.Left:
-                        case Key.Right: Laboratory.Rotate(key == Key.Left ? 9f : -9f); break;
-                        case Key.Q: Laboratory.MoveSideways(-0.18f); break;
-                        case Key.E: Laboratory.MoveSideways(0.18f); break;
-                        case Key.PageUp: Laboratory.LookVertical(6f); break;
-                        case Key.PageDown: Laboratory.LookVertical(-6f); break;
-                    }
-                    continue;
+                    // Laboratory keyboard movement is applied per-frame in ApplyLaboratoryKeys for smooth 60+ FPS motion.
+                    return;
                 }
 
                 if (SceneMode == GameSceneMode.Labyrinth)
@@ -366,6 +352,7 @@ public class SilkGlWindow : IDisposable
         if (SceneMode != GameSceneMode.Labyrinth && SceneMode != GameSceneMode.Laboratory)
             ReleaseMouseLook();
 
+        ApplyLaboratoryKeys(deltaSeconds);
         ApplyOverlayButton(deltaSeconds);
         EnsureSceneRenderer();
         _gl.Clear((uint)(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit));
@@ -661,6 +648,51 @@ public class SilkGlWindow : IDisposable
         _capturedMouse = null;
         _hasPreviousMousePosition = false;
     }
+
+    private void ApplyLaboratoryKeys(double deltaSeconds)
+    {
+        if (SceneMode != GameSceneMode.Laboratory)
+            return;
+
+        var dt = Math.Clamp((float)deltaSeconds, 0f, 0.1f);
+        if (dt <= 0f)
+            return;
+
+        var forward = 0f;
+        var strafe = 0f;
+        var yawTurn = 0f;
+        var pitchTurn = 0f;
+
+        lock (_keyLock)
+        {
+            if (IsKeyHeld(Key.W) || IsKeyHeld(Key.Up)) forward += 1f;
+            if (IsKeyHeld(Key.S) || IsKeyHeld(Key.Down)) forward -= 1f;
+            if (IsKeyHeld(Key.A)) strafe += 1f;
+            if (IsKeyHeld(Key.D)) strafe -= 1f;
+            if (IsKeyHeld(Key.Q)) strafe -= 1f;
+            if (IsKeyHeld(Key.E)) strafe += 1f;
+            if (IsKeyHeld(Key.Left)) yawTurn += 1f;
+            if (IsKeyHeld(Key.Right)) yawTurn -= 1f;
+            if (IsKeyHeld(Key.PageUp)) pitchTurn += 1f;
+            if (IsKeyHeld(Key.PageDown)) pitchTurn -= 1f;
+        }
+
+        const float moveSpeed = 0.68f;
+        const float strafeSpeed = 0.72f;
+        const float yawSpeed = 135f;
+        const float pitchSpeed = 95f;
+
+        if (forward != 0f)
+            Laboratory.MoveForward(forward * moveSpeed * dt);
+        if (strafe != 0f)
+            Laboratory.MoveSideways(strafe * strafeSpeed * dt);
+        if (yawTurn != 0f)
+            Laboratory.Rotate(yawTurn * yawSpeed * dt);
+        if (pitchTurn != 0f)
+            Laboratory.LookVertical(pitchTurn * pitchSpeed * dt);
+    }
+
+    private bool IsKeyHeld(Key key) => _keyStates.TryGetValue(key, out var down) && down;
 
     private void ApplyOverlayButton(double deltaSeconds)
     {

@@ -13,7 +13,7 @@ internal static class LaboratoryWeapon
     public static IReadOnlyDictionary<string, Quaternion> RightHandPose { get; } = CreateRightHandPose();
 
     public static bool ShouldAttachWeapon(string assetPath) =>
-        Path.GetFileName(assetPath).StartsWith("lab_", StringComparison.OrdinalIgnoreCase);
+        Path.GetFileNameWithoutExtension(assetPath).StartsWith("soldier", StringComparison.OrdinalIgnoreCase);
 
     public static string[] DiscoverAssetPaths() => LaboratoryCharacterModel.DiscoverGlbAssetPaths(WeaponsDirectory);
 

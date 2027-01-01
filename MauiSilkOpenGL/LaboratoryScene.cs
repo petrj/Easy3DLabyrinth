@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace MauiSilkOpenGL;
@@ -17,9 +18,9 @@ public sealed class LaboratoryModel
         (new Vector2(9.1f, 1.5f), new Vector2(1f, 2f)),
         (new Vector2(-9.1f, -1.1f), new Vector2(0.85f, 0.55f)),
         (new Vector2(9.1f, -1.1f), new Vector2(0.85f, 0.55f)),
-        (new Vector2(-5.2f, -3.2f), new Vector2(0.95f, 0.50f)),
-        (new Vector2(0f, -3.2f), new Vector2(0.95f, 0.50f)),
-        (new Vector2(5.2f, -3.2f), new Vector2(0.95f, 0.50f)),
+        (new Vector2(-5.2f, -2.90f), new Vector2(0.95f, 0.72f)),
+        (new Vector2(0f, -2.90f), new Vector2(0.95f, 0.72f)),
+        (new Vector2(5.2f, -2.90f), new Vector2(0.95f, 0.72f)),
         (new Vector2(-9.4f, -7.2f), new Vector2(0.90f, 0.90f)),
         (new Vector2(9.4f, -7.2f), new Vector2(0.90f, 0.90f)),
         (new Vector2(-11.2f, -5.2f), new Vector2(0.65f, 0.70f)),
@@ -28,16 +29,22 @@ public sealed class LaboratoryModel
         (new Vector2(9.6f, 7.6f), new Vector2(0.75f, 0.75f))
     ];
     private readonly object _sync = new();
+    private readonly Stopwatch _movementClock = Stopwatch.StartNew();
     private Vector2 _position;
     private float _yaw;
     private float _pitch;
+    private float _walkDistance;
+    private double _lastMoveSeconds = -10.0;
 
     public LaboratoryModel() => Reset();
 
     public LaboratorySnapshot CreateSnapshot()
     {
         lock (_sync)
-            return new LaboratorySnapshot(_position, _yaw, _pitch);
+        {
+            var isMoving = _movementClock.Elapsed.TotalSeconds - _lastMoveSeconds < 0.18;
+            return new LaboratorySnapshot(_position, _yaw, _pitch, _walkDistance, isMoving);
+        }
     }
 
     public void Reset()
@@ -47,6 +54,8 @@ public sealed class LaboratoryModel
             _position = new Vector2(0f, 4.5f);
             _yaw = 180f;
             _pitch = 0f;
+            _walkDistance = 0f;
+            _lastMoveSeconds = -10.0;
         }
     }
 
@@ -82,6 +91,7 @@ public sealed class LaboratoryModel
 
     private void TryMove(Vector2 delta)
     {
+        var start = _position;
         var candidateX = new Vector2(_position.X + delta.X, _position.Y);
         if (CanOccupy(candidateX))
             _position = candidateX;
@@ -89,6 +99,13 @@ public sealed class LaboratoryModel
         var candidateZ = new Vector2(_position.X, _position.Y + delta.Y);
         if (CanOccupy(candidateZ))
             _position = candidateZ;
+
+        var moved = Vector2.Distance(start, _position);
+        if (moved > 1e-4f)
+        {
+            _walkDistance += moved;
+            _lastMoveSeconds = _movementClock.Elapsed.TotalSeconds;
+        }
     }
 
     private static bool CanOccupy(Vector2 position)
@@ -107,7 +124,12 @@ public sealed class LaboratoryModel
     }
 }
 
-public readonly record struct LaboratorySnapshot(Vector2 Position, float Yaw, float Pitch = 0f);
+public readonly record struct LaboratorySnapshot(
+    Vector2 Position,
+    float Yaw,
+    float Pitch = 0f,
+    float WalkDistance = 0f,
+    bool IsMoving = false);
 
 internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount, bool Transparent = false);
 
@@ -121,7 +143,8 @@ internal sealed record LaboratorySceneData(
     LaboratoryMeshBatch[] RoomBatches,
     LaboratoryPropInstance[] Props,
     LaboratoryCharacterInstance[] Characters,
-    LaboratoryCharacterTexture[] AssetTextures);
+    LaboratoryCharacterTexture[] AssetTextures,
+    bool HasPlayerCharacter);
 
 internal static class LaboratoryScene
 {
@@ -129,11 +152,61 @@ internal static class LaboratoryScene
     private const float RoomHalfSize = 12f;
     private const float RoomHeight = 4.8f;
     internal const float PlayerEyeHeight = 1.62f;
+    private const float ThirdPersonPivotHeight = 1.70f;
+    private const float ThirdPersonCameraDistance = 1.90f;
+    private const float ThirdPersonCameraHeightAboveHead = 0.52f;
     private const int FloatsPerVertex = 8;
     private const int DefaultCharactersPerRow = 5;
     private const float DefaultCharacterSpacing = 2.7f;
     private const float MaxCharacterRowSpan = 13.0f;
     private static readonly float[] CharacterRowZ = [0f, -1.7f, -5.0f, -6.8f, -8.6f, 2.0f, 7.0f, 8.8f];
+
+    internal static void ComputeCamera(
+        LaboratorySnapshot snapshot,
+        bool thirdPerson,
+        out Vector3 camera,
+        out Vector3 target)
+    {
+        var yaw = snapshot.Yaw * (MathF.PI / 180f);
+        var pitch = snapshot.Pitch * (MathF.PI / 180f);
+        var cosPitch = MathF.Cos(pitch);
+        var forward = new Vector3(MathF.Sin(yaw) * cosPitch, MathF.Sin(pitch), MathF.Cos(yaw) * cosPitch);
+
+        if (!thirdPerson)
+        {
+            camera = new Vector3(snapshot.Position.X, PlayerEyeHeight, snapshot.Position.Y);
+            target = camera + forward;
+            return;
+        }
+
+        // Third-person camera positioned above and behind the player's head, looking cleanly over the head into the lab.
+        var pivot = new Vector3(snapshot.Position.X, ThirdPersonPivotHeight, snapshot.Position.Y);
+        var desiredOffset = -forward * ThirdPersonCameraDistance + new Vector3(0f, ThirdPersonCameraHeightAboveHead, 0f);
+        var maxT = 1.0f;
+        const float wallLimit = RoomHalfSize - 0.35f;
+        const float minY = 0.35f;
+        const float maxY = RoomHeight - 0.28f;
+
+        if (MathF.Abs(desiredOffset.X) > 1e-4f)
+        {
+            var limitX = desiredOffset.X > 0f ? wallLimit : -wallLimit;
+            maxT = MathF.Min(maxT, (limitX - pivot.X) / desiredOffset.X);
+        }
+        if (MathF.Abs(desiredOffset.Z) > 1e-4f)
+        {
+            var limitZ = desiredOffset.Z > 0f ? wallLimit : -wallLimit;
+            maxT = MathF.Min(maxT, (limitZ - pivot.Z) / desiredOffset.Z);
+        }
+        if (MathF.Abs(desiredOffset.Y) > 1e-4f)
+        {
+            var limitY = desiredOffset.Y > 0f ? maxY : minY;
+            maxT = MathF.Min(maxT, (limitY - pivot.Y) / desiredOffset.Y);
+        }
+
+        var t = Math.Clamp(maxT, 0.22f, 1.0f);
+        camera = pivot + desiredOffset * t;
+        target = pivot + forward * 7.0f;
+    }
 
     public static LaboratorySceneData CreateScene()
     {
@@ -146,25 +219,111 @@ internal static class LaboratoryScene
         var weaponModels = LaboratoryWeapon.LoadAllSkinned();
         var characterModels = LaboratoryCharacterModel.LoadAllSkinned(
             staticBoneRotationsForAsset: assetPath =>
-                weaponModels.Length > 0 && LaboratoryWeapon.ShouldAttachWeapon(assetPath)
-                    ? LaboratoryWeapon.RightHandFingerPose
-                    : null);
+            {
+                var role = LaboratoryCharacterAnimator.GetRole(assetPath);
+                if (role == LaboratoryCharacterRole.Soldier && weaponModels.Length > 0)
+                    return LaboratoryWeapon.RightHandFingerPose;
+                if (role == LaboratoryCharacterRole.OfficeWorker)
+                    return LaboratoryCharacterAnimator.OfficeTypingFingerPose;
+                return null;
+            },
+            keepTypingFingersForAsset: assetPath =>
+                LaboratoryCharacterAnimator.GetRole(assetPath) == LaboratoryCharacterRole.OfficeWorker);
 
         var assetTextures = characterModels.SelectMany(model => model.Textures)
             .Concat(weaponModels.SelectMany(model => model.Textures))
             .Concat(propTextures)
             .ToArray();
 
-        var positions = GetCharacterPositions(characterModels.Length);
-        var patrolHalfDistance = characterModels.Length <= DefaultCharactersPerRow ? 1.25f : 0.55f;
+        var roles = characterModels.Select(model => LaboratoryCharacterAnimator.GetRole(model.AssetPath)).ToArray();
+        var hasPlayerCharacter = roles.Contains(LaboratoryCharacterRole.Player);
+
+        // Standing/patrolling NPCs (soldiers and generic static characters) share the open floor grid.
+        var floorNpcIndices = new List<int>();
+        var officeWorkerIndices = new List<int>();
+        for (var index = 0; index < characterModels.Length; index++)
+        {
+            if (roles[index] == LaboratoryCharacterRole.OfficeWorker)
+                officeWorkerIndices.Add(index);
+            else if (roles[index] != LaboratoryCharacterRole.Player)
+                floorNpcIndices.Add(index);
+        }
+
+        var floorPositions = GetCharacterPositions(floorNpcIndices.Count);
+        var patrolHalfDistance = floorNpcIndices.Count <= DefaultCharactersPerRow ? 1.25f : 0.55f;
         var characters = new LaboratoryCharacterInstance[characterModels.Length];
+        var usedDeskSeats = new bool[LaboratoryProps.PcDeskSeats.Length];
         var armedIndex = 0;
+        var floorCursor = 0;
+
         for (var index = 0; index < characterModels.Length; index++)
         {
             var model = characterModels[index];
-            var isLabCharacter = LaboratoryWeapon.ShouldAttachWeapon(model.AssetPath);
+            var role = roles[index];
+
+            if (role == LaboratoryCharacterRole.Player)
+            {
+                characters[index] = new LaboratoryCharacterInstance(
+                    model,
+                    WeaponModel: null,
+                    BasePosition: new Vector3(0f, 0f, 4.5f),
+                    BaseYawDegrees: 180f,
+                    PatrolHalfDistance: 0f,
+                    PhaseOffset: 0f,
+                    Role: LaboratoryCharacterRole.Player);
+                continue;
+            }
+
+            if (role == LaboratoryCharacterRole.OfficeWorker)
+            {
+                // Find the nearest empty PC desk seat relative to the center of the lab (0, 0, 0).
+                var bestSeat = -1;
+                var bestDistSq = float.PositiveInfinity;
+                var reference = Vector3.Zero;
+                for (var s = 0; s < LaboratoryProps.PcDeskSeats.Length; s++)
+                {
+                    if (usedDeskSeats[s])
+                        continue;
+                    var distSq = Vector3.DistanceSquared(reference, LaboratoryProps.PcDeskSeats[s].SeatPosition);
+                    if (distSq < bestDistSq)
+                    {
+                        bestDistSq = distSq;
+                        bestSeat = s;
+                    }
+                }
+
+                if (bestSeat >= 0)
+                {
+                    usedDeskSeats[bestSeat] = true;
+                    var seat = LaboratoryProps.PcDeskSeats[bestSeat];
+                    characters[index] = new LaboratoryCharacterInstance(
+                        model,
+                        WeaponModel: null,
+                        BasePosition: seat.SeatPosition,
+                        BaseYawDegrees: seat.FacingYawDegrees,
+                        PatrolHalfDistance: 0f,
+                        PhaseOffset: index * 1.9f,
+                        Role: LaboratoryCharacterRole.OfficeWorker);
+                }
+                else
+                {
+                    // More office_female characters than empty PC tables: fall back to a standing spot.
+                    var fallbackPos = new Vector3(-4.5f + index * 1.8f, 0f, -5.2f);
+                    characters[index] = new LaboratoryCharacterInstance(
+                        model,
+                        WeaponModel: null,
+                        BasePosition: fallbackPos,
+                        BaseYawDegrees: 0f,
+                        PatrolHalfDistance: 0f,
+                        PhaseOffset: index * 1.9f,
+                        Role: LaboratoryCharacterRole.Static);
+                }
+                continue;
+            }
+
+            var position = floorPositions[floorCursor++];
             LaboratorySkinnedModel? weapon = null;
-            if (isLabCharacter &&
+            if (role == LaboratoryCharacterRole.Soldier &&
                 weaponModels.Length > 0 &&
                 model.RightHandBoneIndex >= 0 &&
                 model.RightHandWeaponLocal.HasValue)
@@ -175,13 +334,14 @@ internal static class LaboratoryScene
             characters[index] = new LaboratoryCharacterInstance(
                 model,
                 weapon,
-                positions[index],
-                isLabCharacter ? patrolHalfDistance : 0f,
+                position,
+                BaseYawDegrees: 0f,
+                PatrolHalfDistance: role == LaboratoryCharacterRole.Soldier ? patrolHalfDistance : 0f,
                 PhaseOffset: index * 2.85f,
-                ShouldWalk: isLabCharacter);
+                Role: role);
         }
 
-        return new LaboratorySceneData(vertices.ToArray(), batches.ToArray(), props, characters, assetTextures);
+        return new LaboratorySceneData(vertices.ToArray(), batches.ToArray(), props, characters, assetTextures, hasPlayerCharacter);
     }
 
     public static LaboratoryMesh CreateMesh()

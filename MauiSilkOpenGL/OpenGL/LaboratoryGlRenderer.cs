@@ -35,6 +35,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
     private readonly Dictionary<LaboratorySkinnedModel, GpuSkinnedModel> _gpuModels = new(ReferenceEqualityComparer.Instance);
     private readonly LaboratoryPropInstance[] _props;
     private readonly LaboratoryCharacterInstance[] _characters;
+    private readonly bool _thirdPersonCamera;
     private readonly LaboratoryCharacterAnimator _animator = new();
     private readonly Stopwatch _animationClock = Stopwatch.StartNew();
     private readonly Matrix4x4[] _identityBones = [Matrix4x4.Identity];
@@ -50,6 +51,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _roomBatches = scene.RoomBatches;
         _props = scene.Props;
         _characters = scene.Characters;
+        _thirdPersonCamera = scene.HasPlayerCharacter;
         _frameCharacterBones = new Matrix4x4[_characters.Length][];
         for (var i = 0; i < _characters.Length; i++)
             _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
@@ -110,11 +112,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
     {
         _gl.Disable(EnableCap.CullFace);
         var snapshot = _laboratory.CreateSnapshot();
-        var yaw = snapshot.Yaw * (MathF.PI / 180f);
-        var pitch = snapshot.Pitch * (MathF.PI / 180f);
-        var cosPitch = MathF.Cos(pitch);
-        var camera = new Vector3(snapshot.Position.X, LaboratoryScene.PlayerEyeHeight, snapshot.Position.Y);
-        var target = camera + new Vector3(MathF.Sin(yaw) * cosPitch, MathF.Sin(pitch), MathF.Cos(yaw) * cosPitch);
+        LaboratoryScene.ComputeCamera(snapshot, _thirdPersonCamera, out var camera, out var target);
         var view = Matrix4x4.CreateLookAt(camera, target, Vector3.UnitY);
         var size = window.FramebufferSize;
         var aspect = size.X > 0 && size.Y > 0 ? (float)size.X / size.Y : 1f;
@@ -126,6 +124,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             _animator.Evaluate(
                 _characters[i],
                 elapsedSeconds,
+                snapshot,
                 _frameCharacterBones[i],
                 out _frameCharacterWorlds[i],
                 out _frameWeaponWorlds[i]);
@@ -377,7 +376,7 @@ layout (location = 4) in vec4 aWeights;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat4 uModel;
-uniform mat4 uBones[24];
+uniform mat4 uBones[28];
 uniform vec3 uColorFactor;
 uniform vec3 uEmissiveFactor;
 out vec2 vTexCoord;

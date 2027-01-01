@@ -2,13 +2,22 @@ using System.Numerics;
 
 namespace MauiSilkOpenGL;
 
+internal enum LaboratoryCharacterRole
+{
+    Static = 0,
+    Soldier = 1,
+    OfficeWorker = 2,
+    Player = 3
+}
+
 internal sealed record LaboratoryCharacterInstance(
     LaboratorySkinnedModel CharacterModel,
     LaboratorySkinnedModel? WeaponModel,
     Vector3 BasePosition,
+    float BaseYawDegrees,
     float PatrolHalfDistance,
     float PhaseOffset,
-    bool ShouldWalk);
+    LaboratoryCharacterRole Role);
 
 internal sealed class LaboratoryCharacterAnimator
 {
@@ -17,11 +26,54 @@ internal sealed class LaboratoryCharacterAnimator
     private const float TurnDurationSeconds = 1.05f;
     private const float StrideFrequencyHz = 0.85f;
 
+    // Exact palm-down typing wrist rotations and finger-curl axes computed from HumanGen's game_engine hand rest basis.
+    private static readonly Quaternion RightTypingHandRotation = Quaternion.Normalize(new Quaternion(0.47236f, 0.20110f, -0.38341f, 0.76774f));
+    private static readonly Quaternion LeftTypingHandRotation = Quaternion.Normalize(new Quaternion(0.47236f, -0.20110f, 0.38341f, 0.76774f));
+    private static readonly Vector3 RightFingerTapAxis = Vector3.Normalize(new Vector3(0.6005f, 0.4308f, 0.6736f));
+    private static readonly Vector3 LeftFingerTapAxis = Vector3.Normalize(new Vector3(0.6005f, -0.4308f, -0.6736f));
+
+    // Gently arched middle/tip finger segments baked at load time for seated typing hands.
+    public static IReadOnlyDictionary<string, Quaternion> OfficeTypingFingerPose { get; } = CreateOfficeTypingFingerPose();
+
+    private static IReadOnlyDictionary<string, Quaternion> CreateOfficeTypingFingerPose()
+    {
+        var r2 = Quaternion.CreateFromAxisAngle(RightFingerTapAxis, 26f * DegreesToRadians);
+        var r3 = Quaternion.CreateFromAxisAngle(RightFingerTapAxis, 20f * DegreesToRadians);
+        var l2 = Quaternion.CreateFromAxisAngle(LeftFingerTapAxis, 26f * DegreesToRadians);
+        var l3 = Quaternion.CreateFromAxisAngle(LeftFingerTapAxis, 20f * DegreesToRadians);
+        return new Dictionary<string, Quaternion>(StringComparer.Ordinal)
+        {
+            ["index_02_r"] = r2, ["index_03_r"] = r3,
+            ["middle_02_r"] = r2, ["middle_03_r"] = r3,
+            ["ring_02_r"] = r2, ["ring_03_r"] = r3,
+            ["pinky_02_r"] = r2, ["pinky_03_r"] = r3,
+            ["index_02_l"] = l2, ["index_03_l"] = l3,
+            ["middle_02_l"] = l2, ["middle_03_l"] = l3,
+            ["ring_02_l"] = l2, ["ring_03_l"] = l3,
+            ["pinky_02_l"] = l2, ["pinky_03_l"] = l3
+        };
+    }
+
     private readonly Matrix4x4[] _animatedWorld = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
+    private float _playerStrideBlend;
+    private float _lastPlayerEvalTime = -1f;
+
+    public static LaboratoryCharacterRole GetRole(string assetPath)
+    {
+        var name = Path.GetFileNameWithoutExtension(assetPath);
+        if (name.Equals("player", StringComparison.OrdinalIgnoreCase))
+            return LaboratoryCharacterRole.Player;
+        if (name.StartsWith("soldier", StringComparison.OrdinalIgnoreCase))
+            return LaboratoryCharacterRole.Soldier;
+        if (name.StartsWith("office_female", StringComparison.OrdinalIgnoreCase))
+            return LaboratoryCharacterRole.OfficeWorker;
+        return LaboratoryCharacterRole.Static;
+    }
 
     public void Evaluate(
         LaboratoryCharacterInstance instance,
         float elapsedSeconds,
+        LaboratorySnapshot playerSnapshot,
         Matrix4x4[] skinMatrices,
         out Matrix4x4 characterWorldTransform,
         out Matrix4x4? weaponWorldTransform)
@@ -30,31 +82,172 @@ internal sealed class LaboratoryCharacterAnimator
         var bones = model.Bones;
         var hasWeapon = instance.WeaponModel != null && model.RightHandBoneIndex >= 0 && model.RightHandWeaponLocal.HasValue;
 
-        if (!instance.ShouldWalk)
+        switch (instance.Role)
         {
-            characterWorldTransform = Matrix4x4.CreateTranslation(instance.BasePosition);
-            for (var i = 0; i < skinMatrices.Length; i++)
-                skinMatrices[i] = Matrix4x4.Identity;
-            weaponWorldTransform = null;
-            return;
+            case LaboratoryCharacterRole.Static:
+                characterWorldTransform = Matrix4x4.CreateRotationY(instance.BaseYawDegrees * DegreesToRadians)
+                    * Matrix4x4.CreateTranslation(instance.BasePosition);
+                FillIdentity(skinMatrices);
+                weaponWorldTransform = null;
+                return;
+
+            case LaboratoryCharacterRole.OfficeWorker:
+                EvaluateSeatedOfficeWorker(instance, elapsedSeconds, skinMatrices, out characterWorldTransform);
+                weaponWorldTransform = null;
+                return;
+
+            case LaboratoryCharacterRole.Player:
+                EvaluatePlayer(instance, elapsedSeconds, playerSnapshot, skinMatrices, out characterWorldTransform);
+                weaponWorldTransform = null;
+                return;
+
+            default:
+                EvaluateSoldierPatrol(instance, elapsedSeconds, hasWeapon, skinMatrices, out characterWorldTransform, out weaponWorldTransform);
+                return;
         }
+    }
+
+    private void EvaluateSoldierPatrol(
+        LaboratoryCharacterInstance instance,
+        float elapsedSeconds,
+        bool hasWeapon,
+        Matrix4x4[] skinMatrices,
+        out Matrix4x4 characterWorldTransform,
+        out Matrix4x4? weaponWorldTransform)
+    {
+        var model = instance.CharacterModel;
+        var bones = model.Bones;
 
         EvaluatePatrol(instance, elapsedSeconds, out var zOffset, out var yawRadians, out var strideWeight);
         characterWorldTransform = Matrix4x4.CreateRotationY(yawRadians)
             * Matrix4x4.CreateTranslation(instance.BasePosition.X, instance.BasePosition.Y, instance.BasePosition.Z + zOffset);
 
         var phase = (elapsedSeconds + instance.PhaseOffset) * MathF.Tau * StrideFrequencyHz;
-        var sinP = MathF.Sin(phase);
-        var cosP = MathF.Cos(phase);
-        var cos2P = MathF.Cos(2f * phase);
-        var glance = MathF.Sin(elapsedSeconds * 0.65f + instance.PhaseOffset * 1.7f);
-        var breathe = MathF.Sin(elapsedSeconds * 1.8f + instance.PhaseOffset);
+        EvaluateWalkingBones(bones, phase, strideWeight, elapsedSeconds, instance.PhaseOffset, hasWeapon, skinMatrices);
+
+        if (hasWeapon)
+            weaponWorldTransform = model.RightHandWeaponLocal!.Value * _animatedWorld[model.RightHandBoneIndex] * characterWorldTransform;
+        else
+            weaponWorldTransform = null;
+    }
+
+    private void EvaluateSeatedOfficeWorker(
+        LaboratoryCharacterInstance instance,
+        float elapsedSeconds,
+        Matrix4x4[] skinMatrices,
+        out Matrix4x4 characterWorldTransform)
+    {
+        var bones = instance.CharacterModel.Bones;
+        characterWorldTransform = Matrix4x4.CreateRotationY(instance.BaseYawDegrees * DegreesToRadians)
+            * Matrix4x4.CreateTranslation(instance.BasePosition);
+
+        if (bones.Length <= 1)
+        {
+            FillIdentity(skinMatrices);
+            return;
+        }
+
+        var t = elapsedSeconds + instance.PhaseOffset;
+        var breathe = MathF.Sin(t * 1.45f);
+
+        // Typing bursts: ~3.8s typing followed by ~1.4s reading pause, with smooth ramp.
+        var burstCycle = t % 5.2f;
+        var typingActivity = burstCycle < 3.8f
+            ? SmoothStep(MathF.Min(burstCycle, 3.8f - burstCycle) / 0.25f)
+            : 0f;
+
+        // Occasional head glance: stays focused on monitor most of the time, glances aside every ~7.5s.
+        const float glancePeriod = 7.5f;
+        var glanceIndex = (int)MathF.Floor(t / glancePeriod);
+        var glanceLocal = t - glanceIndex * glancePeriod;
+        var glanceDir = (glanceIndex % 2 == 0) ? 1f : -1f;
+        float headGlanceYaw = 0f;
+        float headGlancePitch = 0f;
+        if (glanceLocal > 5.0f && glanceLocal < 7.2f)
+        {
+            var g = (glanceLocal - 5.0f) / 2.2f; // 0..1
+            var envelope = g < 0.28f
+                ? SmoothStep(g / 0.28f)
+                : g > 0.72f
+                    ? SmoothStep((1f - g) / 0.28f)
+                    : 1f;
+            headGlanceYaw = glanceDir * 24f * envelope;
+            headGlancePitch = -5f * envelope;
+        }
 
         for (var i = 0; i < bones.Length; i++)
         {
             var bone = bones[i];
             var local = bone.RestLocal;
-            var rotation = GetBoneRotation(bone.Name, sinP, cosP, strideWeight, glance, breathe, hasWeapon);
+            var rotation = GetSeatedBoneRotation(bone.Name, t, breathe, typingActivity, headGlanceYaw, headGlancePitch);
+            if (rotation != Quaternion.Identity)
+                local = Matrix4x4.CreateFromQuaternion(rotation) * local;
+
+            // Lower pelvis onto chair cushion so thighs rest on the seat and feet rest on the floor.
+            if (string.Equals(bone.Name, "pelvis", StringComparison.Ordinal))
+                local.M42 -= 0.32f;
+
+            var world = bone.ParentIndex < 0 ? local : local * _animatedWorld[bone.ParentIndex];
+            _animatedWorld[i] = world;
+            skinMatrices[i] = bone.InverseBind * world;
+        }
+
+        for (var i = bones.Length; i < skinMatrices.Length; i++)
+            skinMatrices[i] = Matrix4x4.Identity;
+    }
+
+    private void EvaluatePlayer(
+        LaboratoryCharacterInstance instance,
+        float elapsedSeconds,
+        LaboratorySnapshot playerSnapshot,
+        Matrix4x4[] skinMatrices,
+        out Matrix4x4 characterWorldTransform)
+    {
+        var bones = instance.CharacterModel.Bones;
+        var yawRadians = playerSnapshot.Yaw * DegreesToRadians;
+
+        var dt = _lastPlayerEvalTime >= 0f ? Math.Clamp(elapsedSeconds - _lastPlayerEvalTime, 0f, 0.1f) : 0.016f;
+        _lastPlayerEvalTime = elapsedSeconds;
+        var targetStride = playerSnapshot.IsMoving ? 1f : 0f;
+        var blendRate = playerSnapshot.IsMoving ? 10f : 7f;
+        _playerStrideBlend += (targetStride - _playerStrideBlend) * Math.Clamp(dt * blendRate, 0f, 1f);
+
+        // Match the soldier's natural stride cadence (~1.55 m per full 2-step cycle).
+        var phase = playerSnapshot.WalkDistance * (MathF.Tau / 1.55f);
+
+        characterWorldTransform = Matrix4x4.CreateRotationY(yawRadians)
+            * Matrix4x4.CreateTranslation(playerSnapshot.Position.X, 0f, playerSnapshot.Position.Y);
+
+        if (bones.Length > 1)
+        {
+            EvaluateWalkingBones(bones, phase, _playerStrideBlend, elapsedSeconds, instance.PhaseOffset, hasWeapon: false, skinMatrices);
+        }
+        else
+        {
+            FillIdentity(skinMatrices);
+        }
+    }
+
+    private void EvaluateWalkingBones(
+        LaboratoryBoneNode[] bones,
+        float phase,
+        float strideWeight,
+        float elapsedSeconds,
+        float phaseOffset,
+        bool hasWeapon,
+        Matrix4x4[] skinMatrices)
+    {
+        var sinP = MathF.Sin(phase);
+        var cosP = MathF.Cos(phase);
+        var cos2P = MathF.Cos(2f * phase);
+        var glance = MathF.Sin(elapsedSeconds * 0.65f + phaseOffset * 1.7f);
+        var breathe = MathF.Sin(elapsedSeconds * 1.8f + phaseOffset);
+
+        for (var i = 0; i < bones.Length; i++)
+        {
+            var bone = bones[i];
+            var local = bone.RestLocal;
+            var rotation = GetWalkBoneRotation(bone.Name, sinP, cosP, strideWeight, glance, breathe, hasWeapon);
             if (rotation != Quaternion.Identity)
                 local = Matrix4x4.CreateFromQuaternion(rotation) * local;
 
@@ -68,11 +261,98 @@ internal sealed class LaboratoryCharacterAnimator
 
         for (var i = bones.Length; i < skinMatrices.Length; i++)
             skinMatrices[i] = Matrix4x4.Identity;
+    }
 
-        if (hasWeapon)
-            weaponWorldTransform = model.RightHandWeaponLocal!.Value * _animatedWorld[model.RightHandBoneIndex] * characterWorldTransform;
-        else
-            weaponWorldTransform = null;
+    private static Quaternion GetSeatedBoneRotation(
+        string boneName,
+        float t,
+        float breathe,
+        float typingActivity,
+        float headGlanceYaw,
+        float headGlancePitch)
+    {
+        switch (boneName)
+        {
+            case "thigh_l":
+                return RotX(-76f) * RotZ(-3f);
+
+            case "thigh_r":
+                return RotX(-76f) * RotZ(3f);
+
+            case "calf_l":
+                return RotX(76f);
+
+            case "calf_r":
+                return RotX(76f);
+
+            case "foot_l":
+            case "foot_r":
+                return RotX(-4f);
+
+            case "spine_01":
+                return RotX(-5f - 0.6f * breathe);
+
+            case "spine_02":
+                return RotX(-3f - 0.4f * breathe);
+
+            case "spine_03":
+                return RotX(-2f);
+
+            case "neck_01":
+                return RotX(5f + headGlancePitch * 0.35f) * RotY(headGlanceYaw * 0.35f);
+
+            case "head":
+                return RotX(7f + headGlancePitch * 0.65f + 0.8f * breathe) * RotY(headGlanceYaw * 0.65f);
+
+            // Steady relaxed arms with palms rotated flat DOWN over the keyboard (no arm shaking!).
+            case "upperarm_l":
+                return RotX(-26f) * RotZ(-30f);
+
+            case "lowerarm_l":
+                return RotZ(-14f) * RotY(-38f) * RotX(-18f);
+
+            case "hand_l":
+                return LeftTypingHandRotation;
+
+            case "upperarm_r":
+                return RotX(-26f) * RotZ(30f);
+
+            case "lowerarm_r":
+                return RotZ(14f) * RotY(38f) * RotX(-18f);
+
+            case "hand_r":
+                return RightTypingHandRotation;
+
+            // Individual finger key-tap impulses (fast press down onto keys, lift back up).
+            case "index_01_l":
+                return FingerTap(LeftFingerTapAxis, t, 7.1f, 0.0f, typingActivity);
+            case "middle_01_l":
+                return FingerTap(LeftFingerTapAxis, t, 6.3f, 1.7f, typingActivity);
+            case "ring_01_l":
+                return FingerTap(LeftFingerTapAxis, t, 5.4f, 3.1f, typingActivity);
+            case "pinky_01_l":
+                return FingerTap(LeftFingerTapAxis, t, 4.7f, 4.4f, typingActivity);
+
+            case "index_01_r":
+                return FingerTap(RightFingerTapAxis, t, 7.6f, 0.9f, typingActivity);
+            case "middle_01_r":
+                return FingerTap(RightFingerTapAxis, t, 6.7f, 2.3f, typingActivity);
+            case "ring_01_r":
+                return FingerTap(RightFingerTapAxis, t, 5.8f, 3.8f, typingActivity);
+            case "pinky_01_r":
+                return FingerTap(RightFingerTapAxis, t, 4.9f, 5.2f, typingActivity);
+
+            default:
+                return Quaternion.Identity;
+        }
+    }
+
+    private static Quaternion FingerTap(Vector3 axis, float t, float freq, float offset, float activity)
+    {
+        var wave = MathF.Max(0f, MathF.Sin(t * freq + offset));
+        var press = wave * wave * wave * wave; // Crisp keystroke impulse
+        var degrees = 8f + 26f * press * activity;
+        return Quaternion.CreateFromAxisAngle(axis, degrees * DegreesToRadians);
     }
 
     private static void EvaluatePatrol(
@@ -86,7 +366,7 @@ internal sealed class LaboratoryCharacterAnimator
         if (halfDist <= 0.01f)
         {
             zOffset = 0f;
-            yawRadians = 0f;
+            yawRadians = instance.BaseYawDegrees * DegreesToRadians;
             strideWeight = 1f;
             return;
         }
@@ -127,7 +407,7 @@ internal sealed class LaboratoryCharacterAnimator
         }
     }
 
-    private static Quaternion GetBoneRotation(
+    private static Quaternion GetWalkBoneRotation(
         string boneName,
         float sinP,
         float cosP,
@@ -160,7 +440,7 @@ internal sealed class LaboratoryCharacterAnimator
                 return RotX(FootPitchDegrees(-sinP) * stride);
 
             case "spine_01":
-                return RotY(2.5f * sinP * stride) * RotX(-2.5f - 0.8f * breathe);
+                return RotY(2.5f * sinP * stride) * RotX(-2.5f * stride - 0.8f * breathe);
 
             case "spine_02":
                 return RotY(2.5f * sinP * stride) * RotX(-0.6f * breathe);
@@ -214,6 +494,12 @@ internal sealed class LaboratoryCharacterAnimator
         }
     }
 
+    private static void FillIdentity(Matrix4x4[] matrices)
+    {
+        for (var i = 0; i < matrices.Length; i++)
+            matrices[i] = Matrix4x4.Identity;
+    }
+
     private static float KneeBendDegrees(float s, float c)
     {
         var swing = MathF.Max(0f, c);
@@ -226,7 +512,6 @@ internal sealed class LaboratoryCharacterAnimator
 
     private static float SmoothEdge(float u)
     {
-        // Ease stride amplitude smoothly near the start/end of a walk segment into the turn.
         var edge = MathF.Min(u, 1f - u);
         return edge < 0.12f ? Lerp(0.45f, 1f, SmoothStep(edge / 0.12f)) : 1f;
     }

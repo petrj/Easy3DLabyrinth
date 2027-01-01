@@ -59,7 +59,7 @@ internal sealed record LaboratorySkinnedModel(
 
 internal static class LaboratoryCharacterModel
 {
-    internal const int MaxSkinBones = 24;
+    internal const int MaxSkinBones = 28;
     internal const int SkinnedFloatsPerVertex = 16;
     private const string CharactersDirectory = "Characters";
     private const string AssetPath = "Characters/lab_human_female.glb";
@@ -139,7 +139,8 @@ internal static class LaboratoryCharacterModel
 
     public static LaboratorySkinnedModel[] LoadAllSkinned(
         float targetHeight = 1.75f,
-        Func<string, IReadOnlyDictionary<string, Quaternion>?>? staticBoneRotationsForAsset = null)
+        Func<string, IReadOnlyDictionary<string, Quaternion>?>? staticBoneRotationsForAsset = null,
+        Func<string, bool>? keepTypingFingersForAsset = null)
     {
         var assetPaths = DiscoverAssetPaths();
         var models = new LaboratorySkinnedModel[assetPaths.Length];
@@ -150,7 +151,8 @@ internal static class LaboratoryCharacterModel
                 assetPath,
                 $"character_{index}",
                 targetHeight,
-                staticBoneRotationsForAsset?.Invoke(assetPath));
+                staticBoneRotationsForAsset?.Invoke(assetPath),
+                keepTypingFingersForAsset?.Invoke(assetPath) ?? false);
         }
         return models;
     }
@@ -159,12 +161,13 @@ internal static class LaboratoryCharacterModel
         string assetPath = AssetPath,
         string texturePrefix = "character",
         float targetHeight = 1.75f,
-        IReadOnlyDictionary<string, Quaternion>? staticBoneRotations = null)
+        IReadOnlyDictionary<string, Quaternion>? staticBoneRotations = null,
+        bool keepTypingFingers = false)
     {
         using var assetStream = FileSystem.OpenAppPackageFileAsync(assetPath).GetAwaiter().GetResult();
         try
         {
-            return LoadSkinnedCharacter(assetStream, assetPath, texturePrefix, targetHeight, staticBoneRotations);
+            return LoadSkinnedCharacter(assetStream, assetPath, texturePrefix, targetHeight, staticBoneRotations, keepTypingFingers);
         }
         catch (InvalidDataException ex)
         {
@@ -237,7 +240,8 @@ internal static class LaboratoryCharacterModel
         string assetPath,
         string texturePrefix,
         float targetHeight = 1.75f,
-        IReadOnlyDictionary<string, Quaternion>? staticBoneRotations = null)
+        IReadOnlyDictionary<string, Quaternion>? staticBoneRotations = null,
+        bool keepTypingFingers = false)
     {
         using var memory = new MemoryStream();
         assetStream.CopyTo(memory);
@@ -260,9 +264,8 @@ internal static class LaboratoryCharacterModel
             var worldMatrices = BuildWorldMatrices(nodes, parents, staticBoneRotations);
             var skins = ReadSkins(root, accessors, views, binary, worldMatrices);
 
-            // Collect all joint node indices used by skins and collapse finger joints into hand_l / hand_r
-            // so the animated skeleton fits comfortably within Android OpenGL ES 2.0 uniform limits (<= 24 bones).
-            var (compactBonesRaw, nodeToCompactBone) = BuildCompactSkeleton(root, nodes, parents, worldMatrices);
+            var hasEmbeddedSkins = skins.Length > 0;
+            var (compactBonesRaw, nodeToCompactBone) = BuildCompactSkeleton(root, nodes, parents, worldMatrices, keepTypingFingers);
             var rawPrimitives = new List<SkinnedPrimitiveRaw>();
             var minBounds = new Vector3(float.PositiveInfinity);
             var maxBounds = new Vector3(float.NegativeInfinity);
@@ -371,15 +374,28 @@ internal static class LaboratoryCharacterModel
             for (var index = 0; index < primitive.Positions.Length; index++)
                 primitive.Positions[index] = primitive.Positions[index] * scale - offset;
 
-            var normalizedBones = NormalizeCompactBones(compactBonesRaw, scale, offset);
-            var allNormalizedBones = CollectNormalizedBones(root, nodes, worldMatrices, scale, offset);
-
-            var rightHandBoneIndex = Array.FindIndex(normalizedBones, b => string.Equals(b.Name, "hand_r", StringComparison.Ordinal));
+            LaboratoryBoneNode[] normalizedBones;
+            int rightHandBoneIndex;
             Matrix4x4? rightHandWeaponLocal = null;
-            if (rightHandBoneIndex >= 0 &&
-                LaboratoryWeapon.TryGetRightHandAttachmentTransform(allNormalizedBones, out var restSocket))
+
+            if (hasEmbeddedSkins)
             {
-                rightHandWeaponLocal = restSocket * normalizedBones[rightHandBoneIndex].InverseBind;
+                normalizedBones = NormalizeCompactBones(compactBonesRaw, scale, offset);
+                var allNormalizedBones = CollectNormalizedBones(root, nodes, worldMatrices, scale, offset);
+                rightHandBoneIndex = Array.FindIndex(normalizedBones, b => string.Equals(b.Name, "hand_r", StringComparison.Ordinal));
+                if (rightHandBoneIndex >= 0 &&
+                    LaboratoryWeapon.TryGetRightHandAttachmentTransform(allNormalizedBones, out var restSocket))
+                {
+                    rightHandWeaponLocal = restSocket * normalizedBones[rightHandBoneIndex].InverseBind;
+                }
+            }
+            else
+            {
+                // Auto-rig unskinned humanoid meshes (such as an unrigged HumanGen Web export)
+                // with a standard humanoid skeleton and smooth capsule skin weights so they walk cleanly.
+                normalizedBones = CreateAutoHumanoidSkeleton(targetHeight);
+                AssignAutoHumanoidWeights(rawPrimitives, normalizedBones, targetHeight);
+                rightHandBoneIndex = Array.FindIndex(normalizedBones, b => string.Equals(b.Name, "hand_r", StringComparison.Ordinal));
             }
 
             var chunks = BuildSkinnedChunks(rawPrimitives);
@@ -707,11 +723,23 @@ internal static class LaboratoryCharacterModel
         return world;
     }
 
+    private static readonly HashSet<string> TypingFingerRootBones = new(StringComparer.Ordinal)
+    {
+        "index_01_l", "middle_01_l", "ring_01_l", "pinky_01_l",
+        "index_01_r", "middle_01_r", "ring_01_r", "pinky_01_r"
+    };
+
+    private static readonly HashSet<string> CollapsibleAuxiliaryBones = new(StringComparer.Ordinal)
+    {
+        "ball_l", "ball_r", "clavicle_l", "clavicle_r"
+    };
+
     private static (List<RawCompactBone> Bones, Dictionary<int, int> NodeToBone) BuildCompactSkeleton(
         JsonElement root,
         JsonElement[] nodes,
         int[] parents,
-        Matrix4x4[] worldMatrices)
+        Matrix4x4[] worldMatrices,
+        bool keepTypingFingers)
     {
         var allJoints = new List<int>();
         var jointSet = new HashSet<int>();
@@ -737,7 +765,8 @@ internal static class LaboratoryCharacterModel
                 ? name
                 : $"bone_{idx}";
 
-        // Identify hand_l / hand_r joints so any descendant finger joints collapse onto their parent hand.
+        // Identify hand_l / hand_r joints so any descendant finger joints collapse onto their parent hand
+        // (except the 8 typing finger root bones when keepTypingFingers is enabled).
         var handNodes = new HashSet<int>();
         foreach (var joint in allJoints)
         {
@@ -762,8 +791,14 @@ internal static class LaboratoryCharacterModel
         var keptSet = new HashSet<int>();
         foreach (var joint in allJoints)
         {
-            if (FindHandAncestor(joint) >= 0)
+            var name = GetNodeName(joint);
+            if (keepTypingFingers && CollapsibleAuxiliaryBones.Contains(name))
                 continue;
+            if (FindHandAncestor(joint) >= 0)
+            {
+                if (!keepTypingFingers || !TypingFingerRootBones.Contains(name))
+                    continue;
+            }
             if (keptJoints.Count < MaxSkinBones)
             {
                 keptJoints.Add(joint);
@@ -858,6 +893,191 @@ internal static class LaboratoryCharacterModel
                 inverseBinds[i]);
         }
         return result;
+    }
+
+    private static LaboratoryBoneNode[] CreateAutoHumanoidSkeleton(float targetHeight)
+    {
+        var s = targetHeight / 1.75f;
+        // Standard HumanGen Web A-pose joint layout (world-aligned axes: +X left, +Y up, +Z forward).
+        (string Name, int Parent, Vector3 Pos)[] specs =
+        [
+            ("Root",        -1, new Vector3( 0.000f, 0.000f, 0.000f) * s), // 0
+            ("pelvis",       0, new Vector3( 0.000f, 0.900f, 0.020f) * s), // 1
+            ("thigh_l",      1, new Vector3( 0.105f, 0.885f, 0.015f) * s), // 2
+            ("calf_l",       2, new Vector3( 0.148f, 0.490f, 0.030f) * s), // 3
+            ("foot_l",       3, new Vector3( 0.180f, 0.090f, 0.020f) * s), // 4
+            ("thigh_r",      1, new Vector3(-0.105f, 0.885f, 0.015f) * s), // 5
+            ("calf_r",       5, new Vector3(-0.148f, 0.490f, 0.030f) * s), // 6
+            ("foot_r",       6, new Vector3(-0.180f, 0.090f, 0.020f) * s), // 7
+            ("spine_01",     1, new Vector3( 0.000f, 0.990f, 0.000f) * s), // 8
+            ("spine_02",     8, new Vector3( 0.000f, 1.100f, 0.005f) * s), // 9
+            ("spine_03",     9, new Vector3( 0.000f, 1.240f, 0.010f) * s), // 10
+            ("upperarm_l",  10, new Vector3( 0.180f, 1.400f, 0.015f) * s), // 11
+            ("lowerarm_l",  11, new Vector3( 0.345f, 1.215f, 0.035f) * s), // 12
+            ("hand_l",      12, new Vector3( 0.465f, 1.080f, 0.175f) * s), // 13
+            ("upperarm_r",  10, new Vector3(-0.180f, 1.400f, 0.015f) * s), // 14
+            ("lowerarm_r",  14, new Vector3(-0.345f, 1.215f, 0.035f) * s), // 15
+            ("hand_r",      15, new Vector3(-0.465f, 1.080f, 0.175f) * s), // 16
+            ("neck_01",     10, new Vector3( 0.000f, 1.490f, 0.010f) * s), // 17
+            ("head",        17, new Vector3( 0.000f, 1.565f, 0.035f) * s)  // 18
+        ];
+
+        var result = new LaboratoryBoneNode[specs.Length];
+        for (var i = 0; i < specs.Length; i++)
+        {
+            var restWorld = Matrix4x4.CreateTranslation(specs[i].Pos);
+            var invBind = Matrix4x4.CreateTranslation(-specs[i].Pos);
+            var parent = specs[i].Parent;
+            var restLocal = parent < 0 ? restWorld : restWorld * result[parent].InverseBind;
+            result[i] = new LaboratoryBoneNode(specs[i].Name, parent, restLocal, restWorld, invBind);
+        }
+        return result;
+    }
+
+    private static void AssignAutoHumanoidWeights(
+        List<SkinnedPrimitiveRaw> primitives,
+        LaboratoryBoneNode[] bones,
+        float targetHeight)
+    {
+        var invS = 1.75f / targetHeight;
+
+        const int Pelvis = 1, ThighL = 2, CalfL = 3, FootL = 4, ThighR = 5, CalfR = 6, FootR = 7;
+        const int Spine1 = 8, Spine2 = 9, Spine3 = 10;
+        const int UpperArmL = 11, LowerArmL = 12, HandL = 13;
+        const int UpperArmR = 14, LowerArmR = 15, HandR = 16;
+        const int Neck = 17, Head = 18;
+
+        var shL = bones[UpperArmL].RestWorld.Translation * invS;
+        var elL = bones[LowerArmL].RestWorld.Translation * invS;
+        var wrL = bones[HandL].RestWorld.Translation * invS;
+        var shR = bones[UpperArmR].RestWorld.Translation * invS;
+        var elR = bones[LowerArmR].RestWorld.Translation * invS;
+        var wrR = bones[HandR].RestWorld.Translation * invS;
+
+        static float Smooth(float edge0, float edge1, float x)
+        {
+            var t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
+            return t * t * (3f - 2f * t);
+        }
+
+        static float SegmentT(Vector3 p, Vector3 a, Vector3 b)
+        {
+            var ab = b - a;
+            var lenSq = ab.LengthSquared();
+            return lenSq > 1e-6f ? Math.Clamp(Vector3.Dot(p - a, ab) / lenSq, 0f, 1f) : 0f;
+        }
+
+        static void SetWeights(out Vector4 j, out Vector4 w, int b0, float w0, int b1 = 0, float w1 = 0f, int b2 = 0, float w2 = 0f)
+        {
+            var sum = w0 + w1 + w2;
+            var inv = sum > 1e-6f ? 1f / sum : 1f;
+            j = new Vector4(b0, b1, b2, 0f);
+            w = new Vector4(w0 * inv, w1 * inv, w2 * inv, 0f);
+        }
+
+        foreach (var primitive in primitives)
+        {
+            for (var v = 0; v < primitive.Positions.Length; v++)
+            {
+                var p = primitive.Positions[v] * invS;
+                var ax = MathF.Abs(p.X);
+                var y = p.Y;
+
+                // 1. Arms (in A-pose, shoulders start around |X| > 0.175 above Y=1.26 and forearms/hands sit outside |X| > 0.225).
+                if (y > 0.92f && y < 1.50f && (ax > 0.225f || (y > 1.26f && ax > 0.175f)))
+                {
+                    var isLeft = p.X >= 0f;
+                    var sh = isLeft ? shL : shR;
+                    var el = isLeft ? elL : elR;
+                    var wr = isLeft ? wrL : wrR;
+                    var bUpper = isLeft ? UpperArmL : UpperArmR;
+                    var bLower = isLeft ? LowerArmL : LowerArmR;
+                    var bHand = isLeft ? HandL : HandR;
+
+                    var shoulderBlend = Smooth(0.175f, 0.255f, ax);
+                    var tUpper = SegmentT(p, sh, el);
+                    var tLower = SegmentT(p, el, wr);
+                    var dUpper = Vector3.Distance(p, Vector3.Lerp(sh, el, tUpper));
+                    var dLower = Vector3.Distance(p, Vector3.Lerp(el, wr, tLower));
+                    var dHand = Vector3.Distance(p, wr);
+
+                    if (dHand < 0.12f || (tLower > 0.82f && dLower <= dUpper + 0.03f))
+                    {
+                        var handW = Smooth(0.75f, 0.98f, tLower);
+                        SetWeights(out primitive.Joints[v], out primitive.Weights[v], bHand, handW, bLower, 1f - handW);
+                    }
+                    else if (dLower < dUpper)
+                    {
+                        var lowerW = Smooth(0.0f, 0.28f, tLower);
+                        SetWeights(out primitive.Joints[v], out primitive.Weights[v], bLower, lowerW, bUpper, 1f - lowerW);
+                    }
+                    else
+                    {
+                        var elbowW = Smooth(0.78f, 1.0f, tUpper) * 0.45f;
+                        var upperW = (1f - elbowW) * shoulderBlend;
+                        var torsoW = (1f - elbowW) * (1f - shoulderBlend);
+                        SetWeights(out primitive.Joints[v], out primitive.Weights[v], bUpper, upperW, Spine3, torsoW, bLower, elbowW);
+                    }
+                    continue;
+                }
+
+                // 2. Legs & pelvis transition (below Y = 0.92m).
+                if (y < 0.92f)
+                {
+                    var isLeft = p.X >= 0f;
+                    var bThigh = isLeft ? ThighL : ThighR;
+                    var bCalf = isLeft ? CalfL : CalfR;
+                    var bFoot = isLeft ? FootL : FootR;
+
+                    if (y < 0.13f)
+                    {
+                        var calfW = Smooth(0.06f, 0.13f, y);
+                        SetWeights(out primitive.Joints[v], out primitive.Weights[v], bFoot, 1f - calfW, bCalf, calfW);
+                    }
+                    else if (y < 0.54f)
+                    {
+                        var thighW = Smooth(0.44f, 0.54f, y);
+                        SetWeights(out primitive.Joints[v], out primitive.Weights[v], bCalf, 1f - thighW, bThigh, thighW);
+                    }
+                    else
+                    {
+                        var pelvisW = Smooth(0.80f, 0.92f, y);
+                        // Blend smoothly across inner pelvis center near crotch to avoid tearing suit trousers.
+                        var centerPelvis = (1f - Smooth(0.01f, 0.06f, ax)) * Smooth(0.72f, 0.84f, y);
+                        var totalPelvis = MathF.Max(pelvisW, centerPelvis);
+                        SetWeights(out primitive.Joints[v], out primitive.Weights[v], bThigh, 1f - totalPelvis, Pelvis, totalPelvis);
+                    }
+                    continue;
+                }
+
+                // 3. Torso, neck, and head.
+                if (y < 1.04f)
+                {
+                    var w1 = Smooth(0.92f, 1.04f, y);
+                    SetWeights(out primitive.Joints[v], out primitive.Weights[v], Pelvis, 1f - w1, Spine1, w1);
+                }
+                else if (y < 1.18f)
+                {
+                    var w2 = Smooth(1.04f, 1.18f, y);
+                    SetWeights(out primitive.Joints[v], out primitive.Weights[v], Spine1, 1f - w2, Spine2, w2);
+                }
+                else if (y < 1.44f)
+                {
+                    var w3 = Smooth(1.18f, 1.32f, y);
+                    SetWeights(out primitive.Joints[v], out primitive.Weights[v], Spine2, 1f - w3, Spine3, w3);
+                }
+                else if (y < 1.54f)
+                {
+                    var wn = Smooth(1.44f, 1.52f, y);
+                    SetWeights(out primitive.Joints[v], out primitive.Weights[v], Spine3, 1f - wn, Neck, wn);
+                }
+                else
+                {
+                    var wh = Smooth(1.52f, 1.58f, y);
+                    SetWeights(out primitive.Joints[v], out primitive.Weights[v], Neck, 1f - wh, Head, wh);
+                }
+            }
+        }
     }
 
     private static void RemapVertexSkin(
