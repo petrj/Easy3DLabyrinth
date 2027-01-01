@@ -25,6 +25,8 @@
 
 On Windows and Mac Catalyst, `SilkGlWindow` runs its Silk.NET event loop and OpenGL renderer on a dedicated thread, keeping MAUI responsive. On Android, a native `GLSurfaceView` renders the same game model with OpenGL ES 2.0. The desktop input and Android touch controls both drive the same game rules.
 
+Debug builds also include a **Laboratory (debug)** scene button next to SpaceDemo. It opens a large abandoned research lab with weathered plaster and concrete, clinical workstations, examination tables, complete enclosing walls, and a doorway, with the player starting face-to-face with the character prototypes. Move and turn as in the labyrinth: **W/S** moves, **A/D** or **Q/E** strafes, and the arrow keys turn. Drag or use the corner controls to look and move on touch devices.
+
 ---
 
 ## Rendering support

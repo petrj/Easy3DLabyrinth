@@ -27,6 +27,7 @@ public class OpenGlActivity : AndroidActivity
 {
     private readonly LabyrinthGame _game = new();
     private readonly SpaceDemoModel _space = new();
+    private readonly LaboratoryModel _laboratory = new();
     private readonly LabyrinthSoundPlayer _soundPlayer = new();
     private GameSceneMode _sceneMode;
     private GLSurfaceView? _glSurfaceView;
@@ -89,9 +90,12 @@ public class OpenGlActivity : AndroidActivity
             FocusableInTouchMode = true
         };
         _glSurfaceView.SetEGLContextClientVersion(2);
-        _glSurfaceView.SetRenderer(_sceneMode == GameSceneMode.SpaceDemo
-            ? new SpaceDemoGlesRenderer(_space)
-            : new LabyrinthGlesRenderer(_game));
+        _glSurfaceView.SetRenderer(_sceneMode switch
+        {
+            GameSceneMode.SpaceDemo => new SpaceDemoGlesRenderer(_space),
+            GameSceneMode.Laboratory => new LaboratoryGlesRenderer(_laboratory),
+            _ => new LabyrinthGlesRenderer(_game)
+        });
         _glSurfaceView.RenderMode = Rendermode.Continuously;
         _glSurfaceView.Touch += OnSurfaceTouch;
         _glSurfaceView.RequestFocus();
@@ -125,11 +129,13 @@ public class OpenGlActivity : AndroidActivity
             Orientation = Orientation.Vertical
         };
 
-        if (_sceneMode == GameSceneMode.SpaceDemo)
+        if (_sceneMode != GameSceneMode.Labyrinth)
         {
             var titleLabel = new TextView(this)
             {
-                Text = LocalizationManager.GetString("StartSpaceDemo"),
+                Text = _sceneMode == GameSceneMode.SpaceDemo
+                    ? LocalizationManager.GetString("StartSpaceDemo")
+                    : "Laboratory (debug)",
                 TextSize = 15,
                 Typeface = Typeface.DefaultBold
             };
@@ -140,8 +146,8 @@ public class OpenGlActivity : AndroidActivity
 
         _objectiveLabel = new TextView(this)
         {
-            TextSize = _sceneMode == GameSceneMode.SpaceDemo ? 12 : 14,
-            Typeface = _sceneMode == GameSceneMode.SpaceDemo ? Typeface.Default : Typeface.DefaultBold
+            TextSize = _sceneMode != GameSceneMode.Labyrinth ? 12 : 14,
+            Typeface = _sceneMode != GameSceneMode.Labyrinth ? Typeface.Default : Typeface.DefaultBold
         };
         _objectiveLabel.SetSingleLine(true);
         _objectiveLabel.SetTextColor(global::Android.Graphics.Color.Rgb(203, 213, 225));
@@ -192,7 +198,7 @@ public class OpenGlActivity : AndroidActivity
             Gravity = GravityFlags.Top
         };
         rootLayout.AddView(_headerLayout, headerParams);
-        if (_sceneMode == GameSceneMode.Labyrinth && touchControlMode == TouchControlMode.MultiTouch)
+        if ((_sceneMode is GameSceneMode.Labyrinth or GameSceneMode.Laboratory) && touchControlMode == TouchControlMode.MultiTouch)
             AddMultiTouchControls(rootLayout, basePadH, basePadV);
         else
             AddMovementControls(
@@ -215,7 +221,13 @@ public class OpenGlActivity : AndroidActivity
                 _stickMove = move;
                 _stickStrafe = strafe;
             },
-            deltaX => _game.Rotate(-deltaX * 0.3f))
+            deltaX =>
+            {
+                if (_sceneMode == GameSceneMode.Labyrinth)
+                    _game.Rotate(-deltaX * 0.3f);
+                else
+                    _laboratory.Rotate(-deltaX * 0.3f);
+            })
         {
             ContentDescription = LocalizationManager.GetString("TouchDescription")
         };
@@ -239,10 +251,25 @@ public class OpenGlActivity : AndroidActivity
 
     private void OnSurfaceTouch(object? sender, global::Android.Views.View.TouchEventArgs e)
     {
-        if (_sceneMode != GameSceneMode.SpaceDemo)
-            return;
-
         var motion = e.Event;
+        if (_sceneMode == GameSceneMode.Laboratory)
+        {
+            if (motion == null)
+                return;
+            if (motion.Action == MotionEventActions.Down)
+                _lastTouchX = motion.GetX();
+            else if (motion.Action == MotionEventActions.Move && motion.PointerCount == 1)
+            {
+                var x = motion.GetX();
+                _laboratory.Rotate(-((x - _lastTouchX) * 0.3f));
+                _lastTouchX = x;
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_sceneMode == GameSceneMode.Labyrinth)
+            return;
         if (motion == null)
             return;
 
@@ -263,7 +290,10 @@ public class OpenGlActivity : AndroidActivity
             {
                 var distance = GetTouchDistance(motion);
                 if (_lastPinchDistance > 0)
-                    _space.Zoom(-((distance - _lastPinchDistance) * 0.025f));
+                {
+                    var zoom = -((distance - _lastPinchDistance) * 0.025f);
+                    _space.Zoom(zoom);
+                }
                 _lastPinchDistance = distance;
                 _isPinching = true;
             }
@@ -271,7 +301,9 @@ public class OpenGlActivity : AndroidActivity
             {
                 var x = motion.GetX();
                 var y = motion.GetY();
-                _space.Rotate((_lastTouchX - x) * 0.3f, (y - _lastTouchY) * 0.3f);
+                var horizontal = (_lastTouchX - x) * 0.3f;
+                var vertical = (y - _lastTouchY) * 0.3f;
+                _space.Rotate(horizontal, vertical);
                 _lastTouchX = x;
                 _lastTouchY = y;
             }
@@ -587,6 +619,14 @@ public class OpenGlActivity : AndroidActivity
 
         const float moveSpeed = 1.15f;
         const float rotateSpeed = 95f;
+        if (_sceneMode == GameSceneMode.Laboratory)
+        {
+            if (moveInput != 0f) _laboratory.MoveForward(moveSpeed * moveInput * dt);
+            if (turnInput != 0f) _laboratory.Rotate(-rotateSpeed * turnInput * dt);
+            if (strafeInput != 0f) _laboratory.MoveSideways(moveSpeed * strafeInput * dt);
+            return;
+        }
+
         if (moveInput != 0f) _game.MoveForward(moveSpeed * moveInput * dt);
         if (turnInput != 0f) _game.Rotate(-rotateSpeed * turnInput * dt);
         if (strafeInput != 0f) _game.MoveSideways(moveSpeed * strafeInput * dt);
@@ -726,9 +766,11 @@ public class OpenGlActivity : AndroidActivity
         if (_objectiveLabel == null)
             return;
 
-        if (_sceneMode == GameSceneMode.SpaceDemo)
+        if (_sceneMode != GameSceneMode.Labyrinth)
         {
-            _objectiveLabel.Text = LocalizationManager.GetString("EnterpriseInOrbit");
+            _objectiveLabel.Text = _sceneMode == GameSceneMode.SpaceDemo
+                ? LocalizationManager.GetString("EnterpriseInOrbit")
+                : "W/S move · A/D strafe · drag to turn";
             return;
         }
 

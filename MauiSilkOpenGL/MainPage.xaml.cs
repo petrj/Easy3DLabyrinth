@@ -51,6 +51,7 @@ public partial class MainPage : ContentPage
         UpdateSavedLevelLabel();
 #if DEBUG
         SpaceDemoBtn.IsVisible = true;
+        LaboratoryBtn.IsVisible = true;
 #endif
     }
 
@@ -66,7 +67,8 @@ public partial class MainPage : ContentPage
             StartFromBeginningCheckBox,
             LanguagePicker,
             WebsiteLinkButton,
-            SpaceDemoBtn
+            SpaceDemoBtn,
+            LaboratoryBtn
         };
         var focusableViews = focusOrder
             .Where(element => element.IsVisible)
@@ -160,6 +162,8 @@ public partial class MainPage : ContentPage
 
     private void OnStartSpaceDemoClicked(object? sender, EventArgs e) => LaunchScene(GameSceneMode.SpaceDemo);
 
+    private void OnStartLaboratoryClicked(object? sender, EventArgs e) => LaunchScene(GameSceneMode.Laboratory);
+
     private async void OnWebsiteLinkClicked(object? sender, EventArgs e)
     {
         if (!await Launcher.Default.TryOpenAsync(WebsiteUri))
@@ -215,6 +219,7 @@ public partial class MainPage : ContentPage
         StopBtn.IsEnabled = isRunning;
 #if DEBUG
         SpaceDemoBtn.IsEnabled = !isRunning;
+        LaboratoryBtn.IsEnabled = !isRunning;
 #endif
     }
 

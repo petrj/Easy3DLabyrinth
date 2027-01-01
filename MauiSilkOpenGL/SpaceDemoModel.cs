@@ -6,7 +6,8 @@ namespace MauiSilkOpenGL;
 public enum GameSceneMode
 {
     Labyrinth,
-    SpaceDemo
+    SpaceDemo,
+    Laboratory
 }
 
 public sealed class SpaceDemoModel

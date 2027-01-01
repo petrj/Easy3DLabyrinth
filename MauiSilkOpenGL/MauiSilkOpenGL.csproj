@@ -71,7 +71,7 @@
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(TargetPlatformIdentifier)' == 'android'">
-		<Compile Remove="OpenGL\HeaderOverlayRenderer.cs;OpenGL\LabyrinthGlRenderer.cs;OpenGL\SilkGlWindow.cs;OpenGL\SpaceDemoGlRenderer.cs" />
+		<Compile Remove="OpenGL\HeaderOverlayRenderer.cs;OpenGL\LabyrinthGlRenderer.cs;OpenGL\SilkGlWindow.cs;OpenGL\SpaceDemoGlRenderer.cs;OpenGL\LaboratoryGlRenderer.cs" />
 	</ItemGroup>
 
 	<ItemGroup>

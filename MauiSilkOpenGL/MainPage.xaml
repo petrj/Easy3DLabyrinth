@@ -190,6 +190,20 @@
                                 </VisualStateManager.VisualStateGroups>
                             </Button>
 
+                            <Button x:Name="LaboratoryBtn"
+                                    Text="Laboratory (debug)"
+                                    FontSize="13"
+                                    FontAttributes="Bold"
+                                    CharacterSpacing="0.8"
+                                    HeightRequest="44"
+                                    CornerRadius="12"
+                                    BackgroundColor="#172032"
+                                    BorderColor="#334155"
+                                    BorderWidth="1"
+                                    TextColor="#CBD5E1"
+                                    IsVisible="False"
+                                    Clicked="OnStartLaboratoryClicked" />
+
                             <VerticalStackLayout x:Name="TouchControlModeOptions"
                                                  IsVisible="False"
                                                  Spacing="8">

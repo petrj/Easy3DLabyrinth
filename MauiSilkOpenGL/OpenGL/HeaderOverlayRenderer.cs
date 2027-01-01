@@ -109,17 +109,21 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         var dpiScale = window.Size.Y > 0 ? Math.Clamp(height / window.Size.Y, 1f, 3f) : 1f;
 
         var isSpace = sceneMode == GameSceneMode.SpaceDemo;
+        var isLaboratory = sceneMode == GameSceneMode.Laboratory;
+        var isDebugScene = isSpace || isLaboratory;
         var objective = isSpace
             ? LocalizationManager.GetString("EnterpriseInOrbit")
-            : LocalizationManager.GetString(
-                "LevelFormat",
-                game.Level,
-                game.Collected,
-                game.DiamondGoal,
-                game.ExitUnlocked
-                    ? LocalizationManager.GetString("ExitUnlocked")
-                    : LocalizationManager.GetString("CollectDiamonds"));
-        var objectiveColor = !isSpace && game.ExitUnlocked
+            : isLaboratory
+                ? "Abandoned research lab · W/S move, A/D strafe, arrows turn"
+                : LocalizationManager.GetString(
+                    "LevelFormat",
+                    game.Level,
+                    game.Collected,
+                    game.DiamondGoal,
+                    game.ExitUnlocked
+                        ? LocalizationManager.GetString("ExitUnlocked")
+                        : LocalizationManager.GetString("CollectDiamonds"));
+        var objectiveColor = !isDebugScene && game.ExitUnlocked
             ? new Vector4(74f / 255f, 222f / 255f, 128f / 255f, 1f)
             : new Vector4(1f, 1f, 1f, 1f);
 
@@ -132,7 +136,7 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         var objectiveScale = (14.5f * dpiScale) / _baseFontSize;
 
         var objectiveLineH = _lineHeight * objectiveScale;
-        var bannerHeight = isSpace
+        var bannerHeight = isDebugScene
             ? padTop + _lineHeight * (22f * dpiScale / _baseFontSize) + gap1 +
                 _lineHeight * (13.5f * dpiScale / _baseFontSize) + gap2 + objectiveLineH + padBottom
             : padTop + objectiveLineH + padBottom;
@@ -145,13 +149,13 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         AddRect(_rectVertices, 0f, bannerHeight - dpiScale, width, dpiScale, new Vector4(148f / 255f, 163f / 255f, 184f / 255f, 0.30f));
 
         var cursorY = padTop;
-        if (isSpace)
+        if (isDebugScene)
         {
             var titleScale = (22f * dpiScale) / _baseFontSize;
             var subtitleScale = (13.5f * dpiScale) / _baseFontSize;
-            AddText(LocalizationManager.GetString("StartSpaceDemo"), SemiboldWeight, padX, cursorY, titleScale, new Vector4(1f, 1f, 1f, 1f));
+            AddText(isSpace ? LocalizationManager.GetString("StartSpaceDemo") : "Laboratory (debug)", SemiboldWeight, padX, cursorY, titleScale, new Vector4(1f, 1f, 1f, 1f));
             cursorY += _lineHeight * titleScale + gap1;
-            AddText("Earth, Moon, Enterprise and Borg cube", RegularWeight, padX, cursorY, subtitleScale, new Vector4(148f / 255f, 163f / 255f, 184f / 255f, 1f));
+            AddText(isSpace ? "Earth, Moon, Enterprise and Borg cube" : "Abandoned clinical research facility", RegularWeight, padX, cursorY, subtitleScale, new Vector4(148f / 255f, 163f / 255f, 184f / 255f, 1f));
             cursorY += _lineHeight * subtitleScale + gap2;
         }
         AddText(objective, SemiboldWeight, padX, cursorY, objectiveScale, objectiveColor);

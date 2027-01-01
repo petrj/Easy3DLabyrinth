@@ -29,17 +29,20 @@ public class SilkGlWindow : IDisposable
     private IInputContext? _inputContext;
     private LabyrinthGlRenderer? _labyrinthRenderer;
     private SpaceDemoGlRenderer? _spaceRenderer;
+    private LaboratoryGlRenderer? _laboratoryRenderer;
     private HeaderOverlayRenderer? _headerOverlay;
     private OverlayControlButton _activeOverlayButton = OverlayControlButton.None;
     private bool _isPointerDown;
     private IMouse? _capturedMouse;
     private bool _hasPreviousMousePosition;
     private float _previousMouseX;
+    private float _previousMouseY;
     private volatile bool _showOnScreenControls = true;
     private GameSceneMode? _activeSceneMode;
     private Thread? _renderThread;
     public LabyrinthGame Game { get; } = new();
     public SpaceDemoModel Space { get; } = new();
+    public LaboratoryModel Laboratory { get; } = new();
     public GameSceneMode SceneMode { get; private set; } = GameSceneMode.Labyrinth;
     public bool ShowOnScreenControls
     {
@@ -125,27 +128,33 @@ public class SilkGlWindow : IDisposable
                     switch (key)
                     {
                         case Key.W:
-                        case Key.Up:
-                            Space.Rotate(0, -5f);
-                            break;
+                        case Key.Up: Space.Rotate(0, -5f); break;
                         case Key.S:
-                        case Key.Down:
-                            Space.Rotate(0, 5f);
-                            break;
+                        case Key.Down: Space.Rotate(0, 5f); break;
                         case Key.A:
-                        case Key.Left:
-                            Space.Rotate(-5f, 0);
-                            break;
+                        case Key.Left: Space.Rotate(-5f, 0); break;
                         case Key.D:
-                        case Key.Right:
-                            Space.Rotate(5f, 0);
-                            break;
-                        case Key.Q:
-                            Space.Zoom(-1f);
-                            break;
-                        case Key.E:
-                            Space.Zoom(1f);
-                            break;
+                        case Key.Right: Space.Rotate(5f, 0); break;
+                        case Key.Q: Space.Zoom(-1f); break;
+                        case Key.E: Space.Zoom(1f); break;
+                    }
+                    return;
+                }
+
+                if (SceneMode == GameSceneMode.Laboratory)
+                {
+                    switch (key)
+                    {
+                        case Key.W:
+                        case Key.Up: Laboratory.MoveForward(0.1f); break;
+                        case Key.S:
+                        case Key.Down: Laboratory.MoveForward(-0.1f); break;
+                        case Key.A: Laboratory.MoveSideways(0.18f); break;
+                        case Key.D: Laboratory.MoveSideways(-0.18f); break;
+                        case Key.Left:
+                        case Key.Right: Laboratory.Rotate(key == Key.Left ? 9f : -9f); break;
+                        case Key.Q: Laboratory.MoveSideways(-0.18f); break;
+                        case Key.E: Laboratory.MoveSideways(0.18f); break;
                     }
                     return;
                 }
@@ -187,7 +196,11 @@ public class SilkGlWindow : IDisposable
     public void SetSceneMode(GameSceneMode mode)
     {
         lock (_lock)
+        {
             SceneMode = mode;
+            if (mode == GameSceneMode.Laboratory)
+                Laboratory.Reset();
+        }
     }
 
     public void Stop()
@@ -203,9 +216,12 @@ public class SilkGlWindow : IDisposable
             NotifyState("Creating native Silk.NET GLFW window...");
 
             var options = WindowOptions.Default;
-            options.Title = SceneMode == GameSceneMode.SpaceDemo
-                ? LocalizationManager.GetString("StartSpaceDemo")
-                : LocalizationManager.GetString("AppName");
+            options.Title = SceneMode switch
+            {
+                GameSceneMode.SpaceDemo => LocalizationManager.GetString("StartSpaceDemo"),
+                GameSceneMode.Laboratory => "Laboratory (debug)",
+                _ => LocalizationManager.GetString("AppName")
+            };
             options.Size = new Vector2D<int>(800, 600);
             options.Position = new Vector2D<int>(120, 120);
             options.VSync = true;
@@ -345,7 +361,7 @@ public class SilkGlWindow : IDisposable
 
         if (_gl == null || _window == null) return;
 
-        if (SceneMode != GameSceneMode.Labyrinth)
+        if (SceneMode != GameSceneMode.Labyrinth && SceneMode != GameSceneMode.Laboratory)
             ReleaseMouseLook();
 
         ApplyOverlayButton(deltaSeconds);
@@ -353,6 +369,8 @@ public class SilkGlWindow : IDisposable
         _gl.Clear((uint)(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit));
         if (SceneMode == GameSceneMode.SpaceDemo)
             _spaceRenderer?.Render(_window);
+        else if (SceneMode == GameSceneMode.Laboratory)
+            _laboratoryRenderer?.Render(_window);
         else
             _labyrinthRenderer?.Render(_window);
         _headerOverlay?.Render(_window, SceneMode, Game, _activeOverlayButton, _showOnScreenControls);
@@ -376,9 +394,12 @@ public class SilkGlWindow : IDisposable
                 FrameTimeMs = frameTimeMs,
                 Width = _window.Size.X,
                 Height = _window.Size.Y,
-                State = SceneMode == GameSceneMode.SpaceDemo
-                    ? "SpaceDemo - rotating planets, orbiting Enterprise and star field"
-                    : $"Level {Game.Level} - Diamonds {Game.Collected}/{Game.DiamondGoal} - {Game.Objective}"
+                State = SceneMode switch
+                {
+                    GameSceneMode.SpaceDemo => "SpaceDemo - rotating planets, orbiting Enterprise and star field",
+                    GameSceneMode.Laboratory => "Laboratory - hero and enemy character models",
+                    _ => $"Level {Game.Level} - Diamonds {Game.Collected}/{Game.DiamondGoal} - {Game.Objective}"
+                }
             };
 
             // Marshaling to MAUI UI thread
@@ -411,10 +432,14 @@ public class SilkGlWindow : IDisposable
 
         _labyrinthRenderer?.Dispose();
         _spaceRenderer?.Dispose();
+        _laboratoryRenderer?.Dispose();
         _labyrinthRenderer = null;
         _spaceRenderer = null;
+        _laboratoryRenderer = null;
         if (SceneMode == GameSceneMode.SpaceDemo)
             _spaceRenderer = new SpaceDemoGlRenderer(_gl, Space);
+        else if (SceneMode == GameSceneMode.Laboratory)
+            _laboratoryRenderer = new LaboratoryGlRenderer(_gl, Laboratory);
         else
             _labyrinthRenderer = new LabyrinthGlRenderer(_gl, Game);
         _activeSceneMode = SceneMode;
@@ -555,6 +580,12 @@ public class SilkGlWindow : IDisposable
             return;
         }
 
+        if (SceneMode == GameSceneMode.Laboratory && overlayButton == OverlayControlButton.None)
+        {
+            CaptureMouseLook(mouse);
+            return;
+        }
+
         if (!_showOnScreenControls || _window == null || _headerOverlay == null)
             return;
 
@@ -573,12 +604,16 @@ public class SilkGlWindow : IDisposable
 
     private void OnMouseMove(IMouse mouse, System.Numerics.Vector2 position)
     {
-        if (_capturedMouse == mouse && SceneMode == GameSceneMode.Labyrinth)
+        if (_capturedMouse == mouse && (SceneMode is GameSceneMode.Labyrinth or GameSceneMode.Laboratory))
         {
             if (_hasPreviousMousePosition)
             {
                 const float degreesPerPixel = 0.15f;
-                Game.Rotate(-((position.X - _previousMouseX) * degreesPerPixel));
+                var delta = -((position.X - _previousMouseX) * degreesPerPixel);
+                if (SceneMode == GameSceneMode.Labyrinth)
+                    Game.Rotate(delta);
+                else
+                    Laboratory.Rotate(delta);
             }
 
             _previousMouseX = position.X;
@@ -637,18 +672,24 @@ public class SilkGlWindow : IDisposable
             const float turnSpeed = 75f;
             switch (button)
             {
-                case OverlayControlButton.Forward:
-                    Space.Rotate(0, -tiltSpeed * dt);
-                    break;
-                case OverlayControlButton.Backward:
-                    Space.Rotate(0, tiltSpeed * dt);
-                    break;
-                case OverlayControlButton.Left:
-                    Space.Rotate(-turnSpeed * dt, 0);
-                    break;
-                case OverlayControlButton.Right:
-                    Space.Rotate(turnSpeed * dt, 0);
-                    break;
+                case OverlayControlButton.Forward: Space.Rotate(0, -tiltSpeed * dt); break;
+                case OverlayControlButton.Backward: Space.Rotate(0, tiltSpeed * dt); break;
+                case OverlayControlButton.Left: Space.Rotate(-turnSpeed * dt, 0); break;
+                case OverlayControlButton.Right: Space.Rotate(turnSpeed * dt, 0); break;
+            }
+            return;
+        }
+
+        if (SceneMode == GameSceneMode.Laboratory)
+        {
+            const float laboratoryMoveSpeed = 1.15f / 2.4f;
+            const float laboratoryRotateSpeed = 95f;
+            switch (button)
+            {
+                case OverlayControlButton.Forward: Laboratory.MoveForward(laboratoryMoveSpeed * dt); break;
+                case OverlayControlButton.Backward: Laboratory.MoveForward(-laboratoryMoveSpeed * dt); break;
+                case OverlayControlButton.Left: Laboratory.Rotate(laboratoryRotateSpeed * dt); break;
+                case OverlayControlButton.Right: Laboratory.Rotate(-laboratoryRotateSpeed * dt); break;
             }
             return;
         }
@@ -679,9 +720,11 @@ public class SilkGlWindow : IDisposable
             ReleaseMouseLook();
             _labyrinthRenderer?.Dispose();
             _spaceRenderer?.Dispose();
+            _laboratoryRenderer?.Dispose();
             _headerOverlay?.Dispose();
             _labyrinthRenderer = null;
             _spaceRenderer = null;
+            _laboratoryRenderer = null;
             _headerOverlay = null;
             _activeOverlayButton = OverlayControlButton.None;
             _isPointerDown = false;
