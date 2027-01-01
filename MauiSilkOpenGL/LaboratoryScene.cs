@@ -58,15 +58,38 @@ public sealed class LaboratoryModel
     private float _pitch;
     private float _walkDistance;
     private double _lastMoveSeconds = -10.0;
+    private bool _isCrouching;
+    private float _crouchBlend;
+    private double _lastCrouchSampleSeconds;
 
     public LaboratoryModel() => Reset();
+
+    public bool IsCrouching
+    {
+        get
+        {
+            lock (_sync)
+                return _isCrouching;
+        }
+    }
+
+    public bool ToggleCrouch()
+    {
+        lock (_sync)
+        {
+            UpdateCrouchBlendLocked();
+            _isCrouching = !_isCrouching;
+            return _isCrouching;
+        }
+    }
 
     public LaboratorySnapshot CreateSnapshot()
     {
         lock (_sync)
         {
+            UpdateCrouchBlendLocked();
             var isMoving = _movementClock.Elapsed.TotalSeconds - _lastMoveSeconds < 0.18;
-            return new LaboratorySnapshot(_position, _yaw, _pitch, _walkDistance, isMoving);
+            return new LaboratorySnapshot(_position, _yaw, _pitch, _walkDistance, isMoving, _crouchBlend, _isCrouching);
         }
     }
 
@@ -79,6 +102,9 @@ public sealed class LaboratoryModel
             _pitch = 0f;
             _walkDistance = 0f;
             _lastMoveSeconds = -10.0;
+            _isCrouching = false;
+            _crouchBlend = 0f;
+            _lastCrouchSampleSeconds = _movementClock.Elapsed.TotalSeconds;
         }
     }
 
@@ -86,8 +112,10 @@ public sealed class LaboratoryModel
     {
         lock (_sync)
         {
+            UpdateCrouchBlendLocked();
+            var speed = WalkSpeed * (1f - 0.44f * _crouchBlend);
             var yaw = _yaw * (MathF.PI / 180f);
-            TryMove(new Vector2(MathF.Sin(yaw), MathF.Cos(yaw)) * amount * WalkSpeed);
+            TryMove(new Vector2(MathF.Sin(yaw), MathF.Cos(yaw)) * amount * speed);
         }
     }
 
@@ -95,9 +123,24 @@ public sealed class LaboratoryModel
     {
         lock (_sync)
         {
+            UpdateCrouchBlendLocked();
+            var speed = WalkSpeed * (1f - 0.44f * _crouchBlend);
             var yaw = _yaw * (MathF.PI / 180f);
-            TryMove(new Vector2(MathF.Cos(yaw), -MathF.Sin(yaw)) * amount * WalkSpeed);
+            TryMove(new Vector2(MathF.Cos(yaw), -MathF.Sin(yaw)) * amount * speed);
         }
+    }
+
+    private void UpdateCrouchBlendLocked()
+    {
+        var now = _movementClock.Elapsed.TotalSeconds;
+        var dt = (float)Math.Clamp(now - _lastCrouchSampleSeconds, 0.0, 0.1);
+        _lastCrouchSampleSeconds = now;
+        var target = _isCrouching ? 1f : 0f;
+        const float transitionSpeed = 5.2f; // ~0.19s smooth crouch/stand transition
+        if (_crouchBlend < target)
+            _crouchBlend = MathF.Min(target, _crouchBlend + dt * transitionSpeed);
+        else if (_crouchBlend > target)
+            _crouchBlend = MathF.Max(target, _crouchBlend - dt * transitionSpeed);
     }
 
     public void Rotate(float degrees)
@@ -126,7 +169,7 @@ public sealed class LaboratoryModel
         var moved = Vector2.Distance(start, _position);
         if (moved > 1e-4f)
         {
-            _walkDistance += moved;
+            _walkDistance += moved * (1f + 0.35f * _crouchBlend);
             _lastMoveSeconds = _movementClock.Elapsed.TotalSeconds;
         }
     }
@@ -173,7 +216,9 @@ public readonly record struct LaboratorySnapshot(
     float Yaw,
     float Pitch = 0f,
     float WalkDistance = 0f,
-    bool IsMoving = false);
+    bool IsMoving = false,
+    float CrouchBlend = 0f,
+    bool IsCrouching = false);
 
 internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount, bool Transparent = false);
 
@@ -219,9 +264,12 @@ internal static class LaboratoryScene
     private const float ServerWindowMinY = 1.15f;
     private const float ServerWindowMaxY = 2.35f;
     internal const float PlayerEyeHeight = 1.62f;
+    private const float PlayerCrouchEyeHeight = 1.16f;
     private const float ThirdPersonPivotHeight = 1.70f;
+    private const float ThirdPersonCrouchPivotHeight = 1.24f;
     private const float ThirdPersonCameraDistance = 1.90f;
     private const float ThirdPersonCameraHeightAboveHead = 0.52f;
+    private const float ThirdPersonCrouchHeightAboveHead = 0.44f;
     private const int FloatsPerVertex = 8;
     private const int DefaultCharactersPerRow = 5;
     private const float DefaultCharacterSpacing = 2.7f;
@@ -239,16 +287,22 @@ internal static class LaboratoryScene
         var cosPitch = MathF.Cos(pitch);
         var forward = new Vector3(MathF.Sin(yaw) * cosPitch, MathF.Sin(pitch), MathF.Cos(yaw) * cosPitch);
 
+        var crouchT = Math.Clamp(snapshot.CrouchBlend, 0f, 1f);
+        crouchT = crouchT * crouchT * (3f - 2f * crouchT);
+
         if (!thirdPerson)
         {
-            camera = new Vector3(snapshot.Position.X, PlayerEyeHeight, snapshot.Position.Y);
+            var eyeHeight = Lerp(PlayerEyeHeight, PlayerCrouchEyeHeight, crouchT);
+            camera = new Vector3(snapshot.Position.X, eyeHeight, snapshot.Position.Y);
             target = camera + forward;
             return;
         }
 
-        // Third-person camera positioned above and behind the player's head, looking cleanly over the head into the lab.
-        var pivot = new Vector3(snapshot.Position.X, ThirdPersonPivotHeight, snapshot.Position.Y);
-        var desiredOffset = -forward * ThirdPersonCameraDistance + new Vector3(0f, ThirdPersonCameraHeightAboveHead, 0f);
+        // Third-person camera positioned above and behind the player's head, lowering smoothly when crouched.
+        var pivotHeight = Lerp(ThirdPersonPivotHeight, ThirdPersonCrouchPivotHeight, crouchT);
+        var heightAboveHead = Lerp(ThirdPersonCameraHeightAboveHead, ThirdPersonCrouchHeightAboveHead, crouchT);
+        var pivot = new Vector3(snapshot.Position.X, pivotHeight, snapshot.Position.Y);
+        var desiredOffset = -forward * ThirdPersonCameraDistance + new Vector3(0f, heightAboveHead, 0f);
         var maxT = 1.0f;
         const float wallMargin = 0.35f;
         const float minY = 0.35f;

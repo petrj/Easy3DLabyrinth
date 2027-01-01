@@ -348,17 +348,121 @@ internal sealed class LaboratoryCharacterAnimator
 
         // Match the soldier's natural stride cadence (~1.55 m per full 2-step cycle).
         var phase = playerSnapshot.WalkDistance * (MathF.Tau / 1.55f);
+        var crouchWeight = SmoothStep(playerSnapshot.CrouchBlend);
 
         characterWorldTransform = Matrix4x4.CreateRotationY(yawRadians)
             * Matrix4x4.CreateTranslation(playerSnapshot.Position.X, 0f, playerSnapshot.Position.Y);
 
         if (bones.Length > 1)
         {
-            EvaluateWalkingBones(bones, phase, _playerStrideBlend, elapsedSeconds, instance.PhaseOffset, hasWeapon: false, skinMatrices);
+            EvaluatePlayerBones(bones, phase, _playerStrideBlend, crouchWeight, elapsedSeconds, instance.PhaseOffset, skinMatrices);
         }
         else
         {
             FillIdentity(skinMatrices);
+        }
+    }
+
+    private void EvaluatePlayerBones(
+        LaboratoryBoneNode[] bones,
+        float phase,
+        float strideWeight,
+        float crouchWeight,
+        float elapsedSeconds,
+        float phaseOffset,
+        Matrix4x4[] skinMatrices)
+    {
+        var sinP = MathF.Sin(phase);
+        var cosP = MathF.Cos(phase);
+        var cos2P = MathF.Cos(2f * phase);
+        var glance = MathF.Sin(elapsedSeconds * 0.65f + phaseOffset * 1.7f);
+        var breathe = MathF.Sin(elapsedSeconds * 1.8f + phaseOffset);
+
+        for (var i = 0; i < bones.Length; i++)
+        {
+            var bone = bones[i];
+            var local = bone.RestLocal;
+            var standRot = GetWalkBoneRotation(bone.Name, sinP, cosP, strideWeight, glance, breathe, hasWeapon: false);
+            var rotation = crouchWeight > 1e-4f
+                ? Quaternion.Slerp(standRot, GetCrouchBoneRotation(bone.Name, sinP, cosP, strideWeight, breathe), crouchWeight)
+                : standRot;
+            if (rotation != Quaternion.Identity)
+                local = Matrix4x4.CreateFromQuaternion(rotation) * local;
+
+            if (string.Equals(bone.Name, "pelvis", StringComparison.Ordinal))
+            {
+                var bob = Lerp(0.022f, 0.014f, crouchWeight) * cos2P * strideWeight;
+                local.M42 += bob - 0.382f * crouchWeight;
+            }
+
+            var world = bone.ParentIndex < 0 ? local : local * _animatedWorld[bone.ParentIndex];
+            _animatedWorld[i] = world;
+            skinMatrices[i] = bone.InverseBind * world;
+        }
+
+        for (var i = bones.Length; i < skinMatrices.Length; i++)
+            skinMatrices[i] = Matrix4x4.Identity;
+    }
+
+    private static Quaternion GetCrouchBoneRotation(
+        string boneName,
+        float sinP,
+        float cosP,
+        float stride,
+        float breathe)
+    {
+        switch (boneName)
+        {
+            case "pelvis":
+                return RotY(-7f * sinP * stride) * RotZ(3.0f * sinP * stride);
+
+            case "thigh_l":
+                return RotX(-62f - 20f * sinP * stride) * RotZ(-4f);
+
+            case "thigh_r":
+                return RotX(-62f + 20f * sinP * stride) * RotZ(4f);
+
+            case "calf_l":
+                return RotX(114f + 16f * (-cosP) * stride);
+
+            case "calf_r":
+                return RotX(114f + 16f * cosP * stride);
+
+            case "foot_l":
+                return RotX(-52f + 15f * sinP * stride);
+
+            case "foot_r":
+                return RotX(-52f - 15f * sinP * stride);
+
+            case "spine_01":
+                return RotY(4f * sinP * stride) * RotX(12f - 0.8f * breathe);
+
+            case "spine_02":
+                return RotY(3f * sinP * stride) * RotX(10f - 0.5f * breathe);
+
+            case "spine_03":
+                return RotY(2f * sinP * stride) * RotX(6f);
+
+            case "neck_01":
+                return RotX(-12f);
+
+            case "head":
+                return RotX(-16f + 0.8f * breathe);
+
+            case "upperarm_l":
+                return RotX(-16f + 14f * sinP * stride) * RotZ(-30f);
+
+            case "lowerarm_l":
+                return RotX(-52f + 8f * MathF.Max(0f, sinP) * stride);
+
+            case "upperarm_r":
+                return RotX(-16f - 14f * sinP * stride) * RotZ(30f);
+
+            case "lowerarm_r":
+                return RotX(-52f + 8f * MathF.Max(0f, -sinP) * stride);
+
+            default:
+                return Quaternion.Identity;
         }
     }
 

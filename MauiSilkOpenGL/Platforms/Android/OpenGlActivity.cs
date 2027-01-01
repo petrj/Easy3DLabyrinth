@@ -33,6 +33,7 @@ public class OpenGlActivity : AndroidActivity
     private GLSurfaceView? _glSurfaceView;
     private LinearLayout? _headerLayout;
     private TextView? _objectiveLabel;
+    private global::Android.Widget.Button? _crouchButton;
     private Handler? _controlHandler;
     private Java.Lang.Runnable? _controlTick;
     private readonly Stopwatch _controlClock = Stopwatch.StartNew();
@@ -164,6 +165,34 @@ public class OpenGlActivity : AndroidActivity
             RightMargin = Dp(10)
         };
         _headerLayout.AddView(textColumn, textColumnParams);
+
+        if (_sceneMode == GameSceneMode.Laboratory)
+        {
+            _crouchButton = new global::Android.Widget.Button(this)
+            {
+                Text = "Crouch",
+                TextSize = 12,
+                Background = CreateCrouchButtonBackground(crouching: false),
+                Focusable = false,
+                FocusableInTouchMode = false
+            };
+            _crouchButton.SetTextColor(global::Android.Graphics.Color.White);
+            _crouchButton.SetAllCaps(false);
+            _crouchButton.SetMinimumWidth(0);
+            _crouchButton.SetMinimumHeight(0);
+            _crouchButton.SetMinWidth(0);
+            _crouchButton.SetMinHeight(0);
+            _crouchButton.SetPadding(Dp(12), 0, Dp(12), 0);
+            _crouchButton.Click += (s, e) => ToggleLaboratoryCrouch();
+
+            var crouchParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WrapContent,
+                Dp(34))
+            {
+                RightMargin = Dp(8)
+            };
+            _headerLayout.AddView(_crouchButton, crouchParams);
+        }
 
         // Compact Close button
         var closeBackground = new GradientDrawable();
@@ -660,6 +689,13 @@ public class OpenGlActivity : AndroidActivity
             return true;
         }
 
+        if (_sceneMode == GameSceneMode.Laboratory && keyCode == Keycode.C)
+        {
+            if (e == null || e.RepeatCount == 0)
+                ToggleLaboratoryCrouch();
+            return true;
+        }
+
         var action = MapKeyToAction(keyCode);
         if (action == TouchControlAction.None)
             return base.OnKeyDown(keyCode, e);
@@ -755,6 +791,32 @@ public class OpenGlActivity : AndroidActivity
         _stickStrafe = 0f;
         foreach (var button in _controlButtons.Values)
             button.Background = CreateButtonBackground(pressed: false);
+    }
+
+    private void ToggleLaboratoryCrouch()
+    {
+        var crouching = _laboratory.ToggleCrouch();
+        if (_crouchButton != null)
+        {
+            _crouchButton.Text = crouching ? "Stand" : "Crouch";
+            _crouchButton.Background = CreateCrouchButtonBackground(crouching);
+        }
+    }
+
+    private GradientDrawable CreateCrouchButtonBackground(bool crouching)
+    {
+        var drawable = new GradientDrawable();
+        drawable.SetShape(ShapeType.Rectangle);
+        drawable.SetCornerRadius(Dp(10));
+        drawable.SetColor(crouching
+            ? global::Android.Graphics.Color.Argb(225, 14, 116, 144)
+            : global::Android.Graphics.Color.Argb(215, 51, 65, 85));
+        drawable.SetStroke(
+            Dp(1),
+            crouching
+                ? global::Android.Graphics.Color.Argb(245, 94, 234, 212)
+                : global::Android.Graphics.Color.Argb(180, 148, 163, 184));
+        return drawable;
     }
 
     private int Dp(float value) =>

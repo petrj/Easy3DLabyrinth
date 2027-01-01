@@ -463,6 +463,17 @@ public class SilkGlWindow : IDisposable
         }
 #endif
 
+        if (SceneMode == GameSceneMode.Laboratory && key == Key.C)
+        {
+            lock (_keyLock)
+            {
+                if (!_keyStates.TryGetValue(key, out var wasDown) || !wasDown)
+                    Laboratory.ToggleCrouch();
+                _keyStates[key] = true;
+            }
+            return;
+        }
+
         lock (_keyLock)
         {
             _keyStates[key] = true;
