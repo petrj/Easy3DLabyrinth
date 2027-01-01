@@ -216,12 +216,12 @@ internal static class LaboratoryCharacterModel
             var encoded = binary.Slice(offset, length).ToArray();
             using var stream = new MemoryStream(encoded, writable: false);
             var decoded = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
-            result.Add(ResizeAndFlip(imageIndex, decoded));
+            result.Add(Resize(imageIndex, decoded));
         }
         return result.ToArray();
     }
 
-    private static LaboratoryCharacterTexture ResizeAndFlip(int imageIndex, ImageResult image)
+    private static LaboratoryCharacterTexture Resize(int imageIndex, ImageResult image)
     {
         var scale = Math.Max(1f, Math.Max(image.Width, image.Height) / (float)MaximumTextureSize);
         var width = Math.Max(1, (int)MathF.Ceiling(image.Width / scale));
@@ -231,7 +231,8 @@ internal static class LaboratoryCharacterModel
         for (var x = 0; x < width; x++)
         {
             var sourceX = Math.Min(image.Width - 1, (int)(x * scale));
-            var sourceY = image.Height - 1 - Math.Min(image.Height - 1, (int)(y * scale));
+            // glTF 2.0 UV (0,0) is top-left, matching StbImageSharp row 0 uploaded to OpenGL v=0.
+            var sourceY = Math.Min(image.Height - 1, (int)(y * scale));
             Buffer.BlockCopy(image.Data, (sourceY * image.Width + sourceX) * 4, pixels, (y * width + x) * 4, 4);
         }
         return new LaboratoryCharacterTexture($"character:{imageIndex}", width, height, pixels);
