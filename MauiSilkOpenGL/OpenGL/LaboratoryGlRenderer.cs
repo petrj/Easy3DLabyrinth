@@ -15,6 +15,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
     private readonly int _projectionLocation;
     private readonly int _textureLocation;
     private readonly int _useTextureLocation;
+    private readonly int _transparentLocation;
     private readonly Dictionary<string, uint> _textures = new(StringComparer.Ordinal);
     private readonly LaboratoryMeshBatch[] _batches;
 
@@ -29,6 +30,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _projectionLocation = _gl.GetUniformLocation(_program, "uProjection");
         _textureLocation = _gl.GetUniformLocation(_program, "uTexture");
         _useTextureLocation = _gl.GetUniformLocation(_program, "uUseTexture");
+        _transparentLocation = _gl.GetUniformLocation(_program, "uTransparent");
         _vao = _gl.GenVertexArray();
         _vbo = _gl.GenBuffer();
         _gl.BindVertexArray(_vao);
@@ -53,7 +55,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gl.Disable(EnableCap.CullFace);
         var snapshot = _laboratory.CreateSnapshot();
         var yaw = snapshot.Yaw * (MathF.PI / 180f);
-        var camera = new Vector3(snapshot.Position.X, 2.74f, snapshot.Position.Y);
+        var camera = new Vector3(snapshot.Position.X, LaboratoryScene.PlayerEyeHeight, snapshot.Position.Y);
         var target = camera + new Vector3(MathF.Sin(yaw), 0, MathF.Cos(yaw));
         var view = Matrix4x4.CreateLookAt(camera, target, Vector3.UnitY);
         var size = window.FramebufferSize;
@@ -66,16 +68,32 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gl.UniformMatrix4(_projectionLocation, 1, false, (float*)&projection);
         _gl.ActiveTexture(TextureUnit.Texture0);
         _gl.Uniform1(_textureLocation, 0);
-        foreach (var batch in _batches)
+        foreach (var batch in _batches.Where(batch => !batch.Transparent))
+            DrawBatch(batch);
+
+        var transparentBatches = _batches.Where(batch => batch.Transparent).ToArray();
+        if (transparentBatches.Length > 0)
         {
-            var useTexture = batch.Texture != null;
-            _gl.Uniform1(_useTextureLocation, useTexture ? 1 : 0);
-            if (batch.Texture != null)
-                _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.Texture]);
-            _gl.DrawArrays(PrimitiveType.Triangles, batch.FirstVertex, (uint)batch.VertexCount);
+            _gl.Enable(EnableCap.Blend);
+            _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+            _gl.DepthMask(false);
+            foreach (var batch in transparentBatches)
+                DrawBatch(batch);
+            _gl.DepthMask(true);
+            _gl.Disable(EnableCap.Blend);
         }
         _gl.BindTexture(TextureTarget.Texture2D, 0);
         _gl.BindVertexArray(0);
+    }
+
+    private void DrawBatch(LaboratoryMeshBatch batch)
+    {
+        var useTexture = batch.Texture != null;
+        _gl.Uniform1(_useTextureLocation, useTexture ? 1 : 0);
+        _gl.Uniform1(_transparentLocation, batch.Transparent ? 1 : 0);
+        if (batch.Texture != null)
+            _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.Texture]);
+        _gl.DrawArrays(PrimitiveType.Triangles, batch.FirstVertex, (uint)batch.VertexCount);
     }
 
     private void LoadTextures()
@@ -92,6 +110,18 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             fixed (byte* data = pixels)
                 _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)width, (uint)height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
             _textures.Add(name, texture);
+        }
+        foreach (var characterTexture in LaboratoryScene.CharacterTextures)
+        {
+            var texture = _gl.GenTexture();
+            _gl.BindTexture(TextureTarget.Texture2D, texture);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+            fixed (byte* data = characterTexture.Pixels)
+                _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)characterTexture.Width, (uint)characterTexture.Height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
+            _textures.Add(characterTexture.Name, texture);
         }
         _gl.BindTexture(TextureTarget.Texture2D, 0);
     }
@@ -114,11 +144,13 @@ void main() {
         var fragmentSource = "#version 330 core\n" + @"
 uniform sampler2D uTexture;
 uniform bool uUseTexture;
+uniform bool uTransparent;
 in vec2 vTexCoord;
 in vec3 vColor;
 out vec4 FragColor;
 void main() {
-    FragColor = uUseTexture ? vec4(vColor, 1.0) * texture(uTexture, vTexCoord) : vec4(vColor, 1.0);
+    vec4 texel = uUseTexture ? texture(uTexture, vTexCoord) : vec4(1.0);
+    FragColor = vec4(vColor * texel.rgb, uTransparent ? texel.a : 1.0);
 }";
         var vertex = CompileShader(ShaderType.VertexShader, vertexSource);
         var fragment = CompileShader(ShaderType.FragmentShader, fragmentSource);

@@ -25,6 +25,7 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private int _viewProjectionLocation;
     private int _textureLocation;
     private int _useTextureLocation;
+    private int _transparentLocation;
 
     public LaboratoryGlesRenderer(LaboratoryModel laboratory)
     {
@@ -59,11 +60,12 @@ void main() {
 precision mediump float;
 uniform sampler2D uTexture;
 uniform bool uUseTexture;
+uniform bool uTransparent;
 varying vec2 vTexCoord;
 varying vec3 vColor;
 void main() {
-    vec4 color = vec4(vColor, 1.0);
-    gl_FragColor = uUseTexture ? color * texture2D(uTexture, vTexCoord) : color;
+    vec4 texel = uUseTexture ? texture2D(uTexture, vTexCoord) : vec4(1.0);
+    gl_FragColor = vec4(vColor * texel.rgb, uTransparent ? texel.a : 1.0);
 }");
         _program = GLES20.GlCreateProgram();
         GLES20.GlAttachShader(_program, vertex);
@@ -85,6 +87,7 @@ void main() {
         _viewProjectionLocation = GLES20.GlGetUniformLocation(_program, "uViewProjection");
         _textureLocation = GLES20.GlGetUniformLocation(_program, "uTexture");
         _useTextureLocation = GLES20.GlGetUniformLocation(_program, "uUseTexture");
+        _transparentLocation = GLES20.GlGetUniformLocation(_program, "uTransparent");
         LoadTextures();
     }
 
@@ -101,7 +104,7 @@ void main() {
         var snapshot = _laboratory.CreateSnapshot();
         var yaw = snapshot.Yaw * (MathF.PI / 180f);
         var eyeX = snapshot.Position.X;
-        const float eyeY = 2.74f;
+        var eyeY = LaboratoryScene.PlayerEyeHeight;
         var eyeZ = snapshot.Position.Y;
         Matrix.SetLookAtM(_view, 0, eyeX, eyeY, eyeZ,
             eyeX + MathF.Sin(yaw), eyeY, eyeZ + MathF.Cos(yaw), 0, 1, 0);
@@ -124,18 +127,34 @@ void main() {
         GLES20.GlEnableVertexAttribArray(_colorLocation);
         GLES20.GlVertexAttribPointer(_colorLocation, 3, GLES20.GlFloat, false, stride, _vertices);
         GLES20.GlActiveTexture(GLES20.GlTexture0);
-        foreach (var batch in _batches)
+        foreach (var batch in _batches.Where(batch => !batch.Transparent))
+            DrawBatch(batch);
+
+        var transparentBatches = _batches.Where(batch => batch.Transparent).ToArray();
+        if (transparentBatches.Length > 0)
         {
-            var useTexture = batch.Texture != null;
-            GLES20.GlUniform1i(_useTextureLocation, useTexture ? 1 : 0);
-            if (batch.Texture != null)
-                GLES20.GlBindTexture(GLES20.GlTexture2d, _textures[batch.Texture]);
-            GLES20.GlDrawArrays(GLES20.GlTriangles, batch.FirstVertex, batch.VertexCount);
+            GLES20.GlEnable(GLES20.GlBlend);
+            GLES20.GlBlendFunc(GLES20.GlSrcAlpha, GLES20.GlOneMinusSrcAlpha);
+            GLES20.GlDepthMask(false);
+            foreach (var batch in transparentBatches)
+                DrawBatch(batch);
+            GLES20.GlDepthMask(true);
+            GLES20.GlDisable(GLES20.GlBlend);
         }
         GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
         GLES20.GlDisableVertexAttribArray(_positionLocation);
         GLES20.GlDisableVertexAttribArray(_textureCoordinateLocation);
         GLES20.GlDisableVertexAttribArray(_colorLocation);
+    }
+
+    private void DrawBatch(LaboratoryMeshBatch batch)
+    {
+        var useTexture = batch.Texture != null;
+        GLES20.GlUniform1i(_useTextureLocation, useTexture ? 1 : 0);
+        GLES20.GlUniform1i(_transparentLocation, batch.Transparent ? 1 : 0);
+        if (batch.Texture != null)
+            GLES20.GlBindTexture(GLES20.GlTexture2d, _textures[batch.Texture]);
+        GLES20.GlDrawArrays(GLES20.GlTriangles, batch.FirstVertex, batch.VertexCount);
     }
 
     private void LoadTextures()
@@ -155,6 +174,22 @@ void main() {
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlRepeat);
             GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, width, height, 0, GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
             _textures.Add(name, ids[0]);
+        }
+        foreach (var characterTexture in LaboratoryScene.CharacterTextures)
+        {
+            var pixelBuffer = ByteBuffer.AllocateDirect(characterTexture.Pixels.Length);
+            pixelBuffer.Put(characterTexture.Pixels);
+            pixelBuffer.Position(0);
+            var ids = new int[1];
+            GLES20.GlGenTextures(1, ids, 0);
+            GLES20.GlBindTexture(GLES20.GlTexture2d, ids[0]);
+            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinear);
+            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
+            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlClampToEdge);
+            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
+            GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, characterTexture.Width, characterTexture.Height, 0,
+                GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
+            _textures.Add(characterTexture.Name, ids[0]);
         }
         GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
     }

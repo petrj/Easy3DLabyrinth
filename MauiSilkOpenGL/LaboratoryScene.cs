@@ -7,7 +7,7 @@ public sealed class LaboratoryModel
     private const float WalkSpeed = 2.4f;
     private const float PlayerRadius = 0.32f;
     private const float RoomHalfSize = 12f;
-    private const float DoorHalfWidth = 1.6f;
+    private const float DoorHalfWidth = 2f;
     private static readonly (Vector2 Center, Vector2 HalfSize)[] Obstacles =
     [
         (new Vector2(-7f, -10.6f), new Vector2(1.7f, 0.9f)),
@@ -17,7 +17,9 @@ public sealed class LaboratoryModel
         (new Vector2(9.1f, 1.5f), new Vector2(1f, 2f)),
         (new Vector2(-9.1f, -1.1f), new Vector2(0.85f, 0.55f)),
         (new Vector2(9.1f, -1.1f), new Vector2(0.85f, 0.55f)),
-        (new Vector2(-1.72f, 10.45f), new Vector2(0.2f, 1.7f))
+        (new Vector2(-5.2f, -3.2f), new Vector2(0.9f, 0.42f)),
+        (new Vector2(0f, -3.2f), new Vector2(0.9f, 0.42f)),
+        (new Vector2(5.2f, -3.2f), new Vector2(0.9f, 0.42f))
     ];
     private readonly object _sync = new();
     private Vector2 _position;
@@ -93,13 +95,17 @@ public sealed class LaboratoryModel
 
 public readonly record struct LaboratorySnapshot(Vector2 Position, float Yaw);
 
-internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount);
+internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount, bool Transparent = false);
 
 internal static class LaboratoryScene
 {
+    // Scene dimensions, movement distances, and character geometry are in meters.
     private const float RoomHalfSize = 12f;
-    private const float RoomHeight = 8f;
+    private const float RoomHeight = 4.8f;
+    internal const float PlayerEyeHeight = 1.62f;
     private const int FloatsPerVertex = 8;
+    private static readonly LaboratoryCharacterAsset CharacterAsset = LaboratoryCharacterModel.Load();
+    public static IReadOnlyList<LaboratoryCharacterTexture> CharacterTextures => CharacterAsset.Textures;
 
     public static (float[] Vertices, LaboratoryMeshBatch[] Batches) CreateMesh()
     {
@@ -148,8 +154,8 @@ internal static class LaboratoryScene
 
     private static void AddFrontWall(List<float> vertices, List<LaboratoryMeshBatch> batches)
     {
-        const float doorHalfWidth = 1.6f;
-        const float doorHeight = 3.5f;
+        const float doorHalfWidth = 2f;
+        const float doorHeight = 2.5f;
         var z = RoomHalfSize;
         AddQuad(vertices, batches,
             new Vector3(-RoomHalfSize, 0, z), new Vector3(-doorHalfWidth, 0, z),
@@ -170,9 +176,11 @@ internal static class LaboratoryScene
         AddBox(vertices, batches, new Vector3(0, doorHeight, z - 0.12f), new Vector3(doorHalfWidth * 2f + 0.2f, 0.2f, 0.24f), frame);
 
         var door = new Vector3(0.19f, 0.16f, 0.13f);
-        AddBox(vertices, batches, new Vector3(-doorHalfWidth - 0.12f, doorHeight / 2f, z - 1.55f), new Vector3(0.14f, doorHeight - 0.08f, 3.05f), door);
-        AddBox(vertices, batches, new Vector3(-doorHalfWidth - 0.035f, doorHeight / 2f, z - 1.55f), new Vector3(0.04f, doorHeight - 0.38f, 2.68f), new Vector3(0.25f, 0.2f, 0.16f));
-        AddBox(vertices, batches, new Vector3(-doorHalfWidth + 0.04f, 1.65f, z - 0.55f), new Vector3(0.08f, 0.12f, 0.12f), new Vector3(0.45f, 0.39f, 0.25f));
+        foreach (var side in new[] { -1f, 1f })
+        {
+            AddBox(vertices, batches, new Vector3(side * (doorHalfWidth - 0.12f), doorHeight / 2f, z - 0.72f), new Vector3(0.12f, doorHeight - 0.08f, 1.35f), door);
+            AddBox(vertices, batches, new Vector3(side * (doorHalfWidth - 0.2f), 1.2f, z - 0.12f), new Vector3(0.06f, 0.12f, 0.1f), new Vector3(0.45f, 0.39f, 0.25f));
+        }
     }
 
     public static byte[] CreateTexture(string name, int size, out int width, out int height)
@@ -214,9 +222,9 @@ internal static class LaboratoryScene
         {
             AddBox(vertices, batches, new Vector3(x, 0.78f, -10.6f), new Vector3(3.2f, 1.45f, 1.5f), cabinet);
             AddBox(vertices, batches, new Vector3(x, 1.55f, -10.45f), new Vector3(3.45f, 0.14f, 1.7f), metal);
-            AddBox(vertices, batches, new Vector3(x, 2.72f, -11.2f), new Vector3(1.35f, 1.02f, 0.18f), new Vector3(0.08f, 0.1f, 0.09f));
-            AddBox(vertices, batches, new Vector3(x, 2.72f, -11.08f), new Vector3(1.18f, 0.82f, 0.035f), new Vector3(0.17f, 0.22f, 0.18f));
-            AddBox(vertices, batches, new Vector3(x, 2.13f, -11.16f), new Vector3(0.12f, 0.18f, 0.12f), metal);
+            AddBox(vertices, batches, new Vector3(x, 2.13f, -11.2f), new Vector3(1.35f, 0.82f, 0.18f), new Vector3(0.08f, 0.1f, 0.09f));
+            AddBox(vertices, batches, new Vector3(x, 2.13f, -11.08f), new Vector3(1.18f, 0.66f, 0.035f), new Vector3(0.17f, 0.22f, 0.18f));
+            AddBox(vertices, batches, new Vector3(x, 1.68f, -11.16f), new Vector3(0.12f, 0.12f, 0.12f), metal);
             AddBox(vertices, batches, new Vector3(x - 0.9f, 1.87f, -10.8f), new Vector3(0.32f, 0.46f, 0.38f), new Vector3(0.31f, 0.29f, 0.23f));
             AddCylinder(vertices, batches, new Vector3(x + 0.85f, 1.64f, -10.7f), new Vector3(x + 0.85f, 1.82f, -10.7f), 0.055f, 0.055f, fadedIvory, 8);
         }
@@ -228,14 +236,21 @@ internal static class LaboratoryScene
             foreach (var dx in new[] { -0.68f, 0.68f })
             foreach (var z in new[] { 0.1f, 2.9f })
                 AddCylinder(vertices, batches, new Vector3(x + dx, 0.08f, z), new Vector3(x + dx, 0.68f, z), 0.045f, 0.045f, metal, 8);
-            AddBox(vertices, batches, new Vector3(x, 1.35f, -1.1f), new Vector3(1.45f, 1.5f, 0.8f), cabinet);
-            AddBox(vertices, batches, new Vector3(x, 1.35f, -0.67f), new Vector3(0.06f, 0.08f, 0.04f), fadedIvory);
+            AddBox(vertices, batches, new Vector3(x, 0.75f, -1.1f), new Vector3(1.45f, 1.5f, 0.8f), cabinet);
+            AddBox(vertices, batches, new Vector3(x, 0.85f, -0.67f), new Vector3(0.06f, 0.08f, 0.04f), fadedIvory);
         }
 
         foreach (var x in new[] { -5.2f, 0f, 5.2f })
         {
-            AddBox(vertices, batches, new Vector3(x, 7.36f, -3.2f), new Vector3(2.5f, 0.18f, 0.82f), new Vector3(0.29f, 0.3f, 0.27f));
-            AddBox(vertices, batches, new Vector3(x, 7.24f, -3.2f), new Vector3(2.2f, 0.055f, 0.56f), new Vector3(0.47f, 0.46f, 0.35f));
+            var desk = new Vector3(0.29f, 0.3f, 0.27f);
+            var computer = new Vector3(0.08f, 0.1f, 0.09f);
+            AddBox(vertices, batches, new Vector3(x, 0.76f, -3.2f), new Vector3(1.7f, 0.08f, 0.78f), desk);
+            foreach (var dx in new[] { -0.72f, 0.72f })
+            foreach (var dz in new[] { -0.3f, 0.3f })
+                AddBox(vertices, batches, new Vector3(x + dx, 0.38f, -3.2f + dz), new Vector3(0.07f, 0.72f, 0.07f), desk);
+            AddBox(vertices, batches, new Vector3(x, 1.08f, -3.48f), new Vector3(0.62f, 0.42f, 0.1f), computer);
+            AddBox(vertices, batches, new Vector3(x, 1.08f, -3.421f), new Vector3(0.54f, 0.33f, 0.018f), new Vector3(0.17f, 0.22f, 0.18f));
+            AddBox(vertices, batches, new Vector3(x, 0.82f, -2.96f), new Vector3(0.42f, 0.025f, 0.16f), computer);
         }
 
         AddBox(vertices, batches, new Vector3(-11.82f, 3.4f, -5.8f), new Vector3(0.18f, 2.1f, 2.1f), cabinet);
@@ -271,60 +286,22 @@ internal static class LaboratoryScene
 
     private static void AddHumanoid(List<float> vertices, List<LaboratoryMeshBatch> batches, Vector3 position, bool hero)
     {
-        var suit = hero ? new Vector3(0.24f, 0.34f, 0.31f) : new Vector3(0.37f, 0.25f, 0.23f);
-        var trim = hero ? new Vector3(0.55f, 0.46f, 0.29f) : new Vector3(0.2f, 0.19f, 0.17f);
-        var skin = hero ? new Vector3(0.68f, 0.48f, 0.36f) : new Vector3(0.49f, 0.48f, 0.4f);
-        var boot = new Vector3(0.08f, 0.08f, 0.07f);
-
-        AddSphere(vertices, batches, position + new Vector3(-0.2f, 0.25f, -0.02f), new Vector3(0.22f, 0.14f, 0.34f), boot);
-        AddSphere(vertices, batches, position + new Vector3(0.2f, 0.25f, -0.02f), new Vector3(0.22f, 0.14f, 0.34f), boot);
-        AddCylinder(vertices, batches, position + new Vector3(-0.22f, 0.32f, 0), position + new Vector3(-0.25f, 0.9f, 0), 0.16f, 0.13f, suit);
-        AddCylinder(vertices, batches, position + new Vector3(0.22f, 0.32f, 0), position + new Vector3(0.25f, 0.9f, 0), 0.16f, 0.13f, suit);
-        AddSphere(vertices, batches, position + new Vector3(0, 1.02f, 0), new Vector3(0.4f, 0.22f, 0.28f), suit);
-        AddSphere(vertices, batches, position + new Vector3(0, 1.68f, 0), new Vector3(0.47f, 0.65f, 0.3f), suit);
-        AddBox(vertices, batches, position + new Vector3(0, 1.64f, 0.305f), new Vector3(0.27f, 0.33f, 0.04f), trim);
-        AddCylinder(vertices, batches, position + new Vector3(0, 2.21f, 0), position + new Vector3(0, 2.38f, 0), 0.13f, 0.13f, skin, 12);
-
-        foreach (var side in new[] { -1f, 1f })
+        foreach (var primitive in CharacterAsset.Primitives)
         {
-            var shoulder = position + new Vector3(side * 0.4f, 2.0f, 0);
-            var elbow = position + new Vector3(side * 0.58f, 1.56f, -0.015f);
-            var wrist = position + new Vector3(side * 0.61f, 1.26f, -0.05f);
-            AddSphere(vertices, batches, shoulder, new Vector3(0.22f, 0.23f, 0.23f), trim);
-            AddCylinder(vertices, batches, shoulder, elbow, 0.14f, 0.12f, suit);
-            AddCylinder(vertices, batches, elbow, wrist, 0.12f, 0.09f, suit);
-            AddSphere(vertices, batches, wrist, new Vector3(0.11f, 0.12f, 0.11f), skin);
+            var start = vertices.Count / FloatsPerVertex;
+            var tint = primitive.Texture == "character:7"
+                ? hero ? new Vector3(0.82f, 0.94f, 1.08f) : new Vector3(1.12f, 0.76f, 0.72f)
+                : Vector3.One;
+            for (var index = 0; index < primitive.Indices.Length; index += 3)
+            for (var corner = 0; corner < 3; corner++)
+            {
+                var vertexIndex = (int)primitive.Indices[index + corner];
+                var normal = primitive.Normals[vertexIndex];
+                var color = LaboratoryCharacterModel.GetLitColor(normal, primitive.ColorFactor) * tint;
+                AddVertex(vertices, position + primitive.Positions[vertexIndex], primitive.TextureCoordinates[vertexIndex], color);
+            }
+            AddBatch(batches, primitive.Texture, start, vertices.Count / FloatsPerVertex, primitive.Transparent);
         }
-
-        AddSphere(vertices, batches, position + new Vector3(0, 2.74f, 0), new Vector3(0.3f, 0.38f, 0.29f), skin, 16, 10);
-        AddSphere(vertices, batches, position + new Vector3(0, 2.99f, 0.025f), new Vector3(0.32f, 0.17f, 0.3f), hero ? new Vector3(0.12f, 0.16f, 0.23f) : new Vector3(0.22f, 0.24f, 0.22f), 16, 8);
-        AddSphere(vertices, batches, position + new Vector3(-0.105f, 2.77f, 0.27f), new Vector3(0.035f, 0.035f, 0.025f), new Vector3(0.04f, 0.05f, 0.07f), 8, 6);
-        AddSphere(vertices, batches, position + new Vector3(0.105f, 2.77f, 0.27f), new Vector3(0.035f, 0.035f, 0.025f), new Vector3(0.04f, 0.05f, 0.07f), 8, 6);
-        if (!hero)
-            AddSphere(vertices, batches, position + new Vector3(0, 2.98f, -0.06f), new Vector3(0.31f, 0.16f, 0.29f), new Vector3(0.16f, 0.14f, 0.12f), 16, 8);
-    }
-
-    private static void AddSphere(List<float> vertices, List<LaboratoryMeshBatch> batches, Vector3 center, Vector3 scale, Vector3 color, int slices = 12, int stacks = 8)
-    {
-        var start = vertices.Count / FloatsPerVertex;
-        for (var stack = 0; stack < stacks; stack++)
-        for (var slice = 0; slice < slices; slice++)
-        {
-            var p0 = SpherePoint(stack, slice, slices, stacks);
-            var p1 = SpherePoint(stack, slice + 1, slices, stacks);
-            var p2 = SpherePoint(stack + 1, slice + 1, slices, stacks);
-            var p3 = SpherePoint(stack + 1, slice, slices, stacks);
-            AddTriangle(vertices, center + p0 * scale, p0, center + p1 * scale, p1, center + p2 * scale, p2, color);
-            AddTriangle(vertices, center + p0 * scale, p0, center + p2 * scale, p2, center + p3 * scale, p3, color);
-        }
-        AddBatch(batches, null, start, vertices.Count / FloatsPerVertex);
-    }
-
-    private static Vector3 SpherePoint(int stack, int slice, int slices, int stacks)
-    {
-        var latitude = MathF.PI * stack / stacks;
-        var longitude = 2f * MathF.PI * slice / slices;
-        return new Vector3(MathF.Sin(latitude) * MathF.Cos(longitude), MathF.Cos(latitude), MathF.Sin(latitude) * MathF.Sin(longitude));
     }
 
     private static void AddCylinder(List<float> vertices, List<LaboratoryMeshBatch> batches, Vector3 bottom, Vector3 top, float bottomRadius, float topRadius, Vector3 color, int sides = 10)
@@ -409,17 +386,18 @@ internal static class LaboratoryScene
         vertices.Add(color.Z);
     }
 
-    private static void AddBatch(List<LaboratoryMeshBatch> batches, string? texture, int start, int end)
+    private static void AddBatch(List<LaboratoryMeshBatch> batches, string? texture, int start, int end, bool transparent = false)
     {
         var count = end - start;
         if (count == 0)
             return;
-        if (batches.Count > 0 && batches[^1].Texture == texture && batches[^1].FirstVertex + batches[^1].VertexCount == start)
+        if (batches.Count > 0 && batches[^1].Texture == texture && batches[^1].Transparent == transparent &&
+            batches[^1].FirstVertex + batches[^1].VertexCount == start)
         {
             var previous = batches[^1];
             batches[^1] = previous with { VertexCount = previous.VertexCount + count };
             return;
         }
-        batches.Add(new LaboratoryMeshBatch(texture, start, count));
+        batches.Add(new LaboratoryMeshBatch(texture, start, count, transparent));
     }
 }

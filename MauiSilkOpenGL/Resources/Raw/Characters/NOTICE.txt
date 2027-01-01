@@ -1,0 +1,10 @@
+lab_human_female.glb
+
+Generated character exported from HumanGen Web:
+https://nastyffm.github.io/HumanGenWeb/
+Source project and asset notes:
+https://github.com/NastyFFM/HumanGenWeb
+
+The HumanGen Web README states that its MakeHuman/mpfb2 mesh, morph targets, and bundled character assets are CC0. The source app code is MIT. This model was exported with the female body setting, female casual suit, and game_engine rig. It is a synthetic MakeHuman-derived character, not a scan or likeness of a real person.
+
+The laboratory renderer loads this GLB character at runtime. It imports the base-color maps and bakes the rigged mesh into its rest pose; skeletal animation is not currently evaluated.
