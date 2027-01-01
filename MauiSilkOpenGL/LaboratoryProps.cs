@@ -67,8 +67,45 @@ internal static class LaboratoryProps
             ],
             ["lab_server_rack.glb"] =
             [
+                // Main lab perimeter racks
                 (new Vector3(-11.2f, 0f, -5.2f), 90f),
-                (new Vector3(11.2f, 0f, -5.2f), -90f)
+                (new Vector3(11.2f, 0f, -5.2f), -90f),
+
+                // Server Room Row 1 (North wall bank, facing +Z into North aisle)
+                (new Vector3(-18.90f, 0f, 1.55f), 0f),
+                (new Vector3(-17.78f, 0f, 1.55f), 0f),
+                (new Vector3(-16.66f, 0f, 1.55f), 0f),
+                (new Vector3(-15.54f, 0f, 1.55f), 0f),
+                (new Vector3(-14.42f, 0f, 1.55f), 0f),
+
+                // Server Room Row 2 (Center-North bank, facing +Z into Main Cold Aisle)
+                (new Vector3(-18.90f, 0f, 3.45f), 0f),
+                (new Vector3(-17.78f, 0f, 3.45f), 0f),
+                (new Vector3(-16.66f, 0f, 3.45f), 0f),
+                (new Vector3(-15.54f, 0f, 3.45f), 0f),
+                (new Vector3(-14.42f, 0f, 3.45f), 0f),
+
+                // Server Room Row 3 (Center-South bank, facing -Z into Main Cold Aisle)
+                (new Vector3(-18.90f, 0f, 6.55f), 180f),
+                (new Vector3(-17.78f, 0f, 6.55f), 180f),
+                (new Vector3(-16.66f, 0f, 6.55f), 180f),
+                (new Vector3(-15.54f, 0f, 6.55f), 180f),
+                (new Vector3(-14.42f, 0f, 6.55f), 180f),
+
+                // Server Room Row 4 (South wall bank, facing -Z into South aisle)
+                (new Vector3(-18.90f, 0f, 8.45f), 180f),
+                (new Vector3(-17.78f, 0f, 8.45f), 180f),
+                (new Vector3(-16.66f, 0f, 8.45f), 180f),
+                (new Vector3(-15.54f, 0f, 8.45f), 180f),
+                (new Vector3(-14.42f, 0f, 8.45f), 180f),
+
+                // Server Room Far West Wall bank (facing +X straight toward the doorway)
+                (new Vector3(-20.02f, 0f, 2.20f), 90f),
+                (new Vector3(-20.02f, 0f, 3.32f), 90f),
+                (new Vector3(-20.02f, 0f, 4.44f), 90f),
+                (new Vector3(-20.02f, 0f, 5.56f), 90f),
+                (new Vector3(-20.02f, 0f, 6.68f), 90f),
+                (new Vector3(-20.02f, 0f, 7.80f), 90f)
             ],
             ["lab_crate.glb"] =
             [

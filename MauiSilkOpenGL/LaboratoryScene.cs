@@ -15,6 +15,12 @@ public sealed class LaboratoryModel
     private const float BossOfficeMaxZ = 8.5f;
     private const float BossDoorMinZ = 4.0f;
     private const float BossDoorMaxZ = 6.0f;
+    private const float ServerRoomMinX = -20.5f;
+    private const float ServerRoomMaxX = -12.12f;
+    private const float ServerRoomMinZ = 1.0f;
+    private const float ServerRoomMaxZ = 9.0f;
+    private const float ServerDoorMinZ = 4.0f;
+    private const float ServerDoorMaxZ = 6.0f;
     private static readonly (Vector2 Center, Vector2 HalfSize)[] Obstacles =
     [
         (new Vector2(-7f, -10.6f), new Vector2(1.75f, 0.9f)),
@@ -37,7 +43,13 @@ public sealed class LaboratoryModel
         (new Vector2(16.48f, 4.65f), new Vector2(1.02f, 1.02f)),
         (new Vector2(15.65f, 2.75f), new Vector2(0.38f, 0.38f)),
         (new Vector2(19.15f, 2.55f), new Vector2(0.55f, 0.85f)),
-        (new Vector2(19.15f, 7.25f), new Vector2(0.55f, 0.85f))
+        (new Vector2(19.15f, 7.25f), new Vector2(0.55f, 0.85f)),
+        // Server Room rack banks (4 longitudinal rows + far west wall bank)
+        (new Vector2(-16.66f, 1.55f), new Vector2(2.80f, 0.44f)),
+        (new Vector2(-16.66f, 3.45f), new Vector2(2.80f, 0.44f)),
+        (new Vector2(-16.66f, 6.55f), new Vector2(2.80f, 0.44f)),
+        (new Vector2(-16.66f, 8.45f), new Vector2(2.80f, 0.44f)),
+        (new Vector2(-20.02f, 5.00f), new Vector2(0.44f, 3.40f))
     ];
     private readonly object _sync = new();
     private readonly Stopwatch _movementClock = Stopwatch.StartNew();
@@ -137,7 +149,17 @@ public sealed class LaboratoryModel
                             position.Y - PlayerRadius >= BossDoorMinZ + 0.06f &&
                             position.Y + PlayerRadius <= BossDoorMaxZ - 0.06f;
 
-        if (!inLab && !inBossOffice && !inBossDoorway)
+        var inServerRoom = position.X - PlayerRadius >= ServerRoomMinX + 0.08f &&
+                           position.X + PlayerRadius <= ServerRoomMaxX - 0.08f &&
+                           position.Y - PlayerRadius >= ServerRoomMinZ + 0.08f &&
+                           position.Y + PlayerRadius <= ServerRoomMaxZ - 0.08f;
+
+        var inServerDoorway = position.X >= ServerRoomMaxX - 0.08f - PlayerRadius &&
+                              position.X <= -RoomHalfSize + 0.08f + PlayerRadius &&
+                              position.Y - PlayerRadius >= ServerDoorMinZ + 0.06f &&
+                              position.Y + PlayerRadius <= ServerDoorMaxZ - 0.06f;
+
+        if (!inLab && !inBossOffice && !inBossDoorway && !inServerRoom && !inServerDoorway)
             return false;
 
         return !Obstacles.Any(obstacle =>
@@ -185,6 +207,17 @@ internal static class LaboratoryScene
     private const float BossWindowMaxZ = 8.05f;
     private const float BossWindowMinY = 1.15f;
     private const float BossWindowMaxY = 2.35f;
+    private const float ServerRoomMinX = -20.5f;
+    private const float ServerRoomMaxX = -RoomHalfSize - BossOfficeWallThickness;
+    private const float ServerRoomMinZ = 1.0f;
+    private const float ServerRoomMaxZ = 9.0f;
+    private const float ServerDoorMinZ = 4.0f;
+    private const float ServerDoorMaxZ = 6.0f;
+    private const float ServerDoorHeight = 2.5f;
+    private const float ServerWindowMinZ = 6.35f;
+    private const float ServerWindowMaxZ = 8.05f;
+    private const float ServerWindowMinY = 1.15f;
+    private const float ServerWindowMaxY = 2.35f;
     internal const float PlayerEyeHeight = 1.62f;
     private const float ThirdPersonPivotHeight = 1.70f;
     private const float ThirdPersonCameraDistance = 1.90f;
@@ -222,18 +255,35 @@ internal static class LaboratoryScene
         const float maxY = RoomHeight - 0.28f;
 
         var inBossOffice = pivot.X >= RoomHalfSize + BossOfficeWallThickness * 0.5f;
-        var minX = inBossOffice ? BossOfficeMinX + wallMargin : -RoomHalfSize + wallMargin;
-        var maxX = inBossOffice ? BossOfficeMaxX - wallMargin : RoomHalfSize - wallMargin;
-        var minZ = inBossOffice ? BossOfficeMinZ + wallMargin : -RoomHalfSize + wallMargin;
-        var maxZ = inBossOffice ? BossOfficeMaxZ - wallMargin : RoomHalfSize - wallMargin;
+        var inServerRoom = pivot.X <= -RoomHalfSize - BossOfficeWallThickness * 0.5f;
+        var minX = inBossOffice
+            ? BossOfficeMinX + wallMargin
+            : inServerRoom
+                ? ServerRoomMinX + wallMargin
+                : -RoomHalfSize + wallMargin;
+        var maxX = inBossOffice
+            ? BossOfficeMaxX - wallMargin
+            : inServerRoom
+                ? ServerRoomMaxX - wallMargin
+                : RoomHalfSize - wallMargin;
+        var minZ = inBossOffice
+            ? BossOfficeMinZ + wallMargin
+            : inServerRoom
+                ? ServerRoomMinZ + wallMargin
+                : -RoomHalfSize + wallMargin;
+        var maxZ = inBossOffice
+            ? BossOfficeMaxZ - wallMargin
+            : inServerRoom
+                ? ServerRoomMaxZ - wallMargin
+                : RoomHalfSize - wallMargin;
 
-        // Allow the camera ray to pass cleanly through the Boss's Office doorway without snagging on the dividing wall.
+        // Allow the camera ray to pass cleanly through the Boss's Office and Server Room doorways without snagging.
         if (MathF.Abs(desiredOffset.X) > 1e-4f)
         {
-            var tDoor = (RoomHalfSize + BossOfficeWallThickness * 0.5f - pivot.X) / desiredOffset.X;
-            if (tDoor > 0f && tDoor < 1f)
+            var tBossDoor = (RoomHalfSize + BossOfficeWallThickness * 0.5f - pivot.X) / desiredOffset.X;
+            if (tBossDoor > 0f && tBossDoor < 1f)
             {
-                var doorCross = pivot + desiredOffset * tDoor;
+                var doorCross = pivot + desiredOffset * tBossDoor;
                 if (doorCross.Z >= BossDoorMinZ + 0.22f &&
                     doorCross.Z <= BossDoorMaxZ - 0.22f &&
                     doorCross.Y <= BossDoorHeight - 0.15f)
@@ -242,6 +292,21 @@ internal static class LaboratoryScene
                         minX = -RoomHalfSize + wallMargin;
                     else
                         maxX = BossOfficeMaxX - wallMargin;
+                }
+            }
+
+            var tServerDoor = (-RoomHalfSize - BossOfficeWallThickness * 0.5f - pivot.X) / desiredOffset.X;
+            if (tServerDoor > 0f && tServerDoor < 1f)
+            {
+                var doorCross = pivot + desiredOffset * tServerDoor;
+                if (doorCross.Z >= ServerDoorMinZ + 0.22f &&
+                    doorCross.Z <= ServerDoorMaxZ - 0.22f &&
+                    doorCross.Y <= ServerDoorHeight - 0.15f)
+                {
+                    if (inServerRoom)
+                        maxX = RoomHalfSize - wallMargin;
+                    else
+                        minX = ServerRoomMinX + wallMargin;
                 }
             }
         }
@@ -484,10 +549,7 @@ internal static class LaboratoryScene
         AddBatch(batches, "floor", floorStart, vertices.Count / FloatsPerVertex);
 
         // Walls mapped vertically v = y / RoomHeight so baseboards, dado stripe, and cornices align continuously.
-        AddWallQuad(vertices, batches,
-            new Vector3(-RoomHalfSize, 0f, -RoomHalfSize),
-            new Vector3(-RoomHalfSize, 0f, RoomHalfSize),
-            0f, RoomHeight, new Vector3(0.88f, 0.90f, 0.92f));
+        AddLeftWallWithServerDoor(vertices, batches);
         AddRightWallWithBossDoor(vertices, batches);
         AddWallQuad(vertices, batches,
             new Vector3(-RoomHalfSize, 0f, -RoomHalfSize),
@@ -517,6 +579,180 @@ internal static class LaboratoryScene
         AddBatch(batches, "ceiling", ceilingStart, vertices.Count / FloatsPerVertex);
 
         AddBossOfficeRoom(vertices, batches);
+        AddServerRoom(vertices, batches);
+    }
+
+    private static void AddLeftWallWithServerDoor(List<float> vertices, List<LaboratoryMeshBatch> batches)
+    {
+        var x = -RoomHalfSize;
+        var labLeftTint = new Vector3(0.88f, 0.90f, 0.92f);
+
+        // North of doorway (Z = -12 .. 4.0)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, -RoomHalfSize), new Vector3(x, 0f, ServerDoorMinZ),
+            0f, RoomHeight, labLeftTint, uStart: 0f);
+        // Header above Server Room doorway (Z = 4.0 .. 6.0)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, ServerDoorMinZ), new Vector3(x, 0f, ServerDoorMaxZ),
+            ServerDoorHeight, RoomHeight, labLeftTint, uStart: (ServerDoorMinZ + RoomHalfSize) / 4f);
+        // Pillar between doorway and viewing window (Z = 6.0 .. 6.35)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, ServerDoorMaxZ), new Vector3(x, 0f, ServerWindowMinZ),
+            0f, RoomHeight, labLeftTint, uStart: (ServerDoorMaxZ + RoomHalfSize) / 4f);
+        // Below and above viewing window (Z = 6.35 .. 8.05)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, ServerWindowMinZ), new Vector3(x, 0f, ServerWindowMaxZ),
+            0f, ServerWindowMinY, labLeftTint, uStart: (ServerWindowMinZ + RoomHalfSize) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, ServerWindowMinZ), new Vector3(x, 0f, ServerWindowMaxZ),
+            ServerWindowMaxY, RoomHeight, labLeftTint, uStart: (ServerWindowMinZ + RoomHalfSize) / 4f);
+        // South of viewing window (Z = 8.05 .. 12)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, ServerWindowMaxZ), new Vector3(x, 0f, RoomHalfSize),
+            0f, RoomHeight, labLeftTint, uStart: (ServerWindowMaxZ + RoomHalfSize) / 4f);
+
+        // Industrial brushed-steel security doorframe with retracted sliding doors and glowing cyan status bar.
+        var doorCenterX = -RoomHalfSize - BossOfficeWallThickness * 0.5f;
+        var steelFrame = new Vector4(0.18f, 0.21f, 0.25f, 1f);
+        var slidingDoor = new Vector4(0.24f, 0.28f, 0.32f, 1f);
+        var cyanBeacon = new Vector4(0.18f, 0.88f, 0.98f, 1f);
+        var hazardYellow = new Vector4(0.84f, 0.66f, 0.16f, 1f);
+
+        // Jambs, heavy header & overhead sliding track
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, ServerDoorHeight * 0.5f, ServerDoorMinZ - 0.06f), new Vector3(0.26f, ServerDoorHeight, 0.14f), steelFrame);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, ServerDoorHeight * 0.5f, ServerDoorMaxZ + 0.06f), new Vector3(0.26f, ServerDoorHeight, 0.14f), steelFrame);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, ServerDoorHeight + 0.09f, (ServerDoorMinZ + ServerDoorMaxZ) * 0.5f), new Vector3(0.30f, 0.20f, (ServerDoorMaxZ - ServerDoorMinZ) + 0.34f), steelFrame);
+
+        // Glowing cyan Server Room status beacon strip on the lab side above the door
+        AddLitBox(vertices, batches, new Vector3(-RoomHalfSize + 0.04f, ServerDoorHeight + 0.30f, (ServerDoorMinZ + ServerDoorMaxZ) * 0.5f), new Vector3(0.04f, 0.14f, 0.82f), steelFrame);
+        AddLitBox(vertices, batches, new Vector3(-RoomHalfSize + 0.065f, ServerDoorHeight + 0.30f, (ServerDoorMinZ + ServerDoorMaxZ) * 0.5f), new Vector3(0.02f, 0.06f, 0.66f), cyanBeacon);
+
+        // Retracted double sliding security door panels sitting cleanly in their open side pockets (inside the server room wall)
+        AddLitBox(vertices, batches, new Vector3(ServerRoomMaxX - 0.06f, (ServerDoorHeight - 0.04f) * 0.5f, ServerDoorMinZ - 0.44f), new Vector3(0.08f, ServerDoorHeight - 0.04f, 0.86f), slidingDoor);
+        AddLitBox(vertices, batches, new Vector3(ServerRoomMaxX - 0.06f, (ServerDoorHeight - 0.04f) * 0.5f, ServerDoorMaxZ + 0.44f), new Vector3(0.08f, ServerDoorHeight - 0.04f, 0.86f), slidingDoor);
+        // Subtle hazard threshold strip on the doorway floor
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, 0.008f, (ServerDoorMinZ + ServerDoorMaxZ) * 0.5f), new Vector3(0.24f, 0.016f, ServerDoorMaxZ - ServerDoorMinZ), hazardYellow);
+
+        // Framed server-room observation window beside the door with steel mullions
+        var winCenterZ = (ServerWindowMinZ + ServerWindowMaxZ) * 0.5f;
+        var winWidth = ServerWindowMaxZ - ServerWindowMinZ;
+        var winHeight = ServerWindowMaxY - ServerWindowMinY;
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, ServerWindowMinY - 0.04f, winCenterZ), new Vector3(0.24f, 0.09f, winWidth + 0.12f), steelFrame);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, ServerWindowMaxY + 0.04f, winCenterZ), new Vector3(0.24f, 0.09f, winWidth + 0.12f), steelFrame);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, (ServerWindowMinY + ServerWindowMaxY) * 0.5f, ServerWindowMinZ - 0.03f), new Vector3(0.24f, winHeight, 0.08f), steelFrame);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, (ServerWindowMinY + ServerWindowMaxY) * 0.5f, ServerWindowMaxZ + 0.03f), new Vector3(0.24f, winHeight, 0.08f), steelFrame);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, (ServerWindowMinY + ServerWindowMaxY) * 0.5f, winCenterZ), new Vector3(0.08f, winHeight, 0.05f), steelFrame);
+    }
+
+    private static void AddServerRoom(List<float> vertices, List<LaboratoryMeshBatch> batches)
+    {
+        // Cool anti-static raised data-center floor (subdivided 3x3 for soft ambient occlusion) + threshold strip.
+        var floorStart = vertices.Count / FloatsPerVertex;
+        const int gxCount = 3;
+        const int gzCount = 3;
+        var dx = (ServerRoomMaxX - ServerRoomMinX) / gxCount;
+        var dz = (ServerRoomMaxZ - ServerRoomMinZ) / gzCount;
+        var serverFloorTint = new Vector3(0.58f, 0.68f, 0.80f);
+
+        Vector3 ServerFloorColor(float x, float z)
+        {
+            var wallDist = MathF.Min(
+                MathF.Min(x - ServerRoomMinX, ServerRoomMaxX - x),
+                MathF.Min(z - ServerRoomMinZ, ServerRoomMaxZ - z));
+            var ao = Math.Clamp(0.70f + wallDist * 0.10f, 0.70f, 1.0f);
+            return serverFloorTint * ao;
+        }
+
+        for (var gz = 0; gz < gzCount; gz++)
+        for (var gx = 0; gx < gxCount; gx++)
+        {
+            var x0 = ServerRoomMinX + gx * dx;
+            var x1 = x0 + dx;
+            var z0 = ServerRoomMinZ + gz * dz;
+            var z1 = z0 + dz;
+            AddShadedTexturedQuad(vertices,
+                new Vector3(x0, 0f, z0), new Vector2(x0 / 4f, z0 / 4f), ServerFloorColor(x0, z0),
+                new Vector3(x1, 0f, z0), new Vector2(x1 / 4f, z0 / 4f), ServerFloorColor(x1, z0),
+                new Vector3(x1, 0f, z1), new Vector2(x1 / 4f, z1 / 4f), ServerFloorColor(x1, z1),
+                new Vector3(x0, 0f, z1), new Vector2(x0 / 4f, z1 / 4f), ServerFloorColor(x0, z1));
+        }
+
+        AddShadedTexturedQuad(vertices,
+            new Vector3(ServerRoomMaxX, 0f, ServerDoorMinZ), new Vector2(ServerRoomMaxX / 4f, ServerDoorMinZ / 4f), serverFloorTint * 0.85f,
+            new Vector3(-RoomHalfSize, 0f, ServerDoorMinZ), new Vector2(-RoomHalfSize / 4f, ServerDoorMinZ / 4f), serverFloorTint * 0.85f,
+            new Vector3(-RoomHalfSize, 0f, ServerDoorMaxZ), new Vector2(-RoomHalfSize / 4f, ServerDoorMaxZ / 4f), serverFloorTint * 0.85f,
+            new Vector3(ServerRoomMaxX, 0f, ServerDoorMaxZ), new Vector2(ServerRoomMaxX / 4f, ServerDoorMaxZ / 4f), serverFloorTint * 0.85f);
+        AddBatch(batches, "floor", floorStart, vertices.Count / FloatsPerVertex);
+
+        // Perforated dark cold-aisle floor grating runner down the main aisle + overhead cable trays above each rack row.
+        var grateColor = new Vector4(0.18f, 0.24f, 0.30f, 1f);
+        var trayColor = new Vector4(0.24f, 0.28f, 0.34f, 1f);
+        var ductAccent = new Vector4(0.16f, 0.62f, 0.78f, 1f);
+        AddLitBox(vertices, batches, new Vector3(-16.20f, 0.008f, 5.00f), new Vector3(6.40f, 0.016f, 1.30f), grateColor);
+        foreach (var rowZ in new[] { 1.55f, 3.45f, 6.55f, 8.45f })
+        {
+            AddLitBox(vertices, batches, new Vector3(-16.66f, 2.74f, rowZ), new Vector3(5.80f, 0.10f, 0.42f), trayColor);
+            AddLitBox(vertices, batches, new Vector3(-16.66f, 2.81f, rowZ), new Vector3(5.80f, 0.04f, 0.18f), ductAccent);
+        }
+        // Cross-aisle overhead main cable trunk connecting all 4 rows
+        AddLitBox(vertices, batches, new Vector3(-13.45f, 2.76f, 5.00f), new Vector3(0.45f, 0.12f, 7.20f), trayColor);
+
+        // Cool steel-blue data-center interior walls.
+        var serverWallTint = new Vector3(0.68f, 0.76f, 0.85f);
+        var serverSideTint = new Vector3(0.62f, 0.70f, 0.79f);
+        // Far west wall (X = ServerRoomMinX)
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMinX, 0f, ServerRoomMinZ),
+            new Vector3(ServerRoomMinX, 0f, ServerRoomMaxZ),
+            0f, RoomHeight, serverWallTint);
+        // North wall (Z = ServerRoomMinZ)
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMinX, 0f, ServerRoomMinZ),
+            new Vector3(ServerRoomMaxX, 0f, ServerRoomMinZ),
+            0f, RoomHeight, serverSideTint);
+        // South wall (Z = ServerRoomMaxZ)
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMaxX, 0f, ServerRoomMaxZ),
+            new Vector3(ServerRoomMinX, 0f, ServerRoomMaxZ),
+            0f, RoomHeight, serverSideTint);
+
+        // East interior wall (X = ServerRoomMaxX, facing into the server room) with matching door & viewing window openings.
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMaxX, 0f, ServerRoomMaxZ), new Vector3(ServerRoomMaxX, 0f, ServerWindowMaxZ),
+            0f, RoomHeight, serverWallTint, uStart: 0f);
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMaxX, 0f, ServerWindowMaxZ), new Vector3(ServerRoomMaxX, 0f, ServerWindowMinZ),
+            0f, ServerWindowMinY, serverWallTint, uStart: (ServerRoomMaxZ - ServerWindowMaxZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMaxX, 0f, ServerWindowMaxZ), new Vector3(ServerRoomMaxX, 0f, ServerWindowMinZ),
+            ServerWindowMaxY, RoomHeight, serverWallTint, uStart: (ServerRoomMaxZ - ServerWindowMaxZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMaxX, 0f, ServerWindowMinZ), new Vector3(ServerRoomMaxX, 0f, ServerDoorMaxZ),
+            0f, RoomHeight, serverWallTint, uStart: (ServerRoomMaxZ - ServerWindowMinZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMaxX, 0f, ServerDoorMaxZ), new Vector3(ServerRoomMaxX, 0f, ServerDoorMinZ),
+            ServerDoorHeight, RoomHeight, serverWallTint, uStart: (ServerRoomMaxZ - ServerDoorMaxZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(ServerRoomMaxX, 0f, ServerDoorMinZ), new Vector3(ServerRoomMaxX, 0f, ServerRoomMinZ),
+            0f, RoomHeight, serverWallTint, uStart: (ServerRoomMaxZ - ServerDoorMinZ) / 4f);
+
+        // Cool data-center ceiling
+        var ceilingStart = vertices.Count / FloatsPerVertex;
+        var serverCeilingTint = new Vector3(0.76f, 0.84f, 0.92f);
+        for (var gz = 0; gz < gzCount; gz++)
+        for (var gx = 0; gx < gxCount; gx++)
+        {
+            var x0 = ServerRoomMinX + gx * dx;
+            var x1 = x0 + dx;
+            var z0 = ServerRoomMinZ + gz * dz;
+            var z1 = z0 + dz;
+            AddShadedTexturedQuad(vertices,
+                new Vector3(x0, RoomHeight, z0), new Vector2(x0 / 4f, z0 / 4f), serverCeilingTint * 0.90f,
+                new Vector3(x1, RoomHeight, z0), new Vector2(x1 / 4f, z0 / 4f), serverCeilingTint * 0.90f,
+                new Vector3(x1, RoomHeight, z1), new Vector2(x1 / 4f, z1 / 4f), serverCeilingTint * 0.90f,
+                new Vector3(x0, RoomHeight, z1), new Vector2(x0 / 4f, z1 / 4f), serverCeilingTint * 0.90f);
+        }
+        AddBatch(batches, "ceiling", ceilingStart, vertices.Count / FloatsPerVertex);
     }
 
     private static void AddRightWallWithBossDoor(List<float> vertices, List<LaboratoryMeshBatch> batches)
