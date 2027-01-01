@@ -19,10 +19,12 @@ internal sealed class MultiTouchControlsView : AndroidView
     private readonly float _radius;
     private readonly Action<float, float> _movementChanged;
     private readonly Action<float> _turn;
+    private readonly Action<float>? _lookVertical;
     private readonly AndroidPaint _basePaint = new(PaintFlags.AntiAlias);
     private readonly AndroidPaint _stickPaint = new(PaintFlags.AntiAlias);
     private readonly Dictionary<int, PointerMode> _pointers = new();
     private readonly Dictionary<int, float> _lastLookX = new();
+    private readonly Dictionary<int, float> _lastLookY = new();
     private int? _movementPointerId;
     private float _movementOriginX;
     private float _movementOriginY;
@@ -35,11 +37,13 @@ internal sealed class MultiTouchControlsView : AndroidView
         Context context,
         float radius,
         Action<float, float> movementChanged,
-        Action<float> turn) : base(context)
+        Action<float> turn,
+        Action<float>? lookVertical = null) : base(context)
     {
         _radius = radius;
         _movementChanged = movementChanged;
         _turn = turn;
+        _lookVertical = lookVertical;
         _basePaint.SetStyle(AndroidPaint.Style.Stroke);
         _basePaint.StrokeWidth = context.Resources?.DisplayMetrics?.Density * 2 ?? 2;
         _basePaint.Color = AndroidColor.Argb(145, 34, 211, 238);
@@ -139,6 +143,7 @@ internal sealed class MultiTouchControlsView : AndroidView
 
         _pointers[pointerId] = PointerMode.Look;
         _lastLookX[pointerId] = x;
+        _lastLookY[pointerId] = y;
         return true;
     }
 
@@ -154,8 +159,11 @@ internal sealed class MultiTouchControlsView : AndroidView
         }
 
         var previousX = _lastLookX[pointerId];
+        var previousY = _lastLookY[pointerId];
         _lastLookX[pointerId] = x;
+        _lastLookY[pointerId] = y;
         _turn(x - previousX);
+        _lookVertical?.Invoke(y - previousY);
     }
 
     private void UpdateMovement(float x, float y)
@@ -206,12 +214,14 @@ internal sealed class MultiTouchControlsView : AndroidView
         }
 
         _lastLookX.Remove(pointerId);
+        _lastLookY.Remove(pointerId);
     }
 
     private void ResetPointers()
     {
         _pointers.Clear();
         _lastLookX.Clear();
+        _lastLookY.Clear();
         _movementPointerId = null;
         _movementX = 0f;
         _movementY = 0f;

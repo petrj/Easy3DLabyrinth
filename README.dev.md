@@ -46,3 +46,15 @@ The lab scene automatically discovers and loads every `*.glb` file packaged in `
 - `LaboratoryScene.CreateMesh()` places all discovered characters into the lab in centered rows facing the player spawn, returning the combined vertex buffer, batches, and character textures to both `LaboratoryGlRenderer` (desktop) and `LaboratoryGlesRenderer` (Android).
 
 To add or remove characters from the lab, simply add or remove `.glb` files in `MauiSilkOpenGL/Resources/Raw/Characters/` and rebuild.
+
+## 4. Adding Weapons (`Resources/Raw/Weapons/*.glb`)
+
+The lab scene also discovers every `*.glb` file packaged in `MauiSilkOpenGL/Resources/Raw/Weapons/` (sorted alphabetically) and attaches them to characters' right hands (`hand_r`):
+
+- `LaboratoryWeapon.LoadAll()` loads all `*.glb` files in `Weapons/` with unique texture prefixes (`weapon_0`, `weapon_1`, ...) using `LaboratoryCharacterModel.LoadProp(...)`.
+- If one or more weapon `.glb` files are present, characters whose filename starts with `lab_` (case-insensitive) are posed with `LaboratoryWeapon.RightHandPose` and equipped round-robin from `Weapons/*.glb` on their `hand_r` socket (derived from `hand_r`, `middle_01_r`, and `thumb_01_r`). Other characters (and all characters when `Weapons/` has no `.glb` files) render in their default rest pose without weapons.
+- **Recommended weapon `.glb` conventions** (matching `Weapons/tactical_blaster.glb`):
+  - Origin `(0, 0, 0)` at the center of the right-hand grip.
+  - `+Z` pointing forward along the barrel, `+Y` pointing up (sights/top), `+X` across the weapon's width.
+  - Authored in meters (models within `0.08m`–`1.60m` keep their exact scale; out-of-range exports are auto-scaled to `0.45m`).
+  - Materials support `baseColorFactor`, embedded `baseColorTexture`, `alphaMode: "BLEND"`, and `emissiveFactor`.

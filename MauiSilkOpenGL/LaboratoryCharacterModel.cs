@@ -9,6 +9,7 @@ internal sealed record LaboratoryCharacterPrimitive(
     string? Texture,
     bool Transparent,
     Vector4 ColorFactor,
+    Vector3 EmissiveFactor,
     Vector3[] Positions,
     Vector3[] Normals,
     Vector2[] TextureCoordinates,
@@ -18,7 +19,9 @@ internal sealed record LaboratoryCharacterTexture(string Name, int Width, int He
 
 internal sealed record LaboratoryCharacterAsset(
     LaboratoryCharacterPrimitive[] Primitives,
-    LaboratoryCharacterTexture[] Textures);
+    LaboratoryCharacterTexture[] Textures,
+    IReadOnlyDictionary<string, Matrix4x4> Bones,
+    string AssetPath = "");
 
 internal static class LaboratoryCharacterModel
 {
@@ -27,24 +30,26 @@ internal static class LaboratoryCharacterModel
     private const int MaximumTextureSize = 512;
     private static readonly Vector3 KeyLightDirection = Vector3.Normalize(new Vector3(-0.35f, 0.8f, 0.5f));
 
-    public static string[] DiscoverAssetPaths()
+    public static string[] DiscoverAssetPaths() => DiscoverGlbAssetPaths(CharactersDirectory);
+
+    public static string[] DiscoverGlbAssetPaths(string packageDirectory)
     {
 #if ANDROID
-        var files = global::Android.App.Application.Context.Assets?.List(CharactersDirectory);
+        var files = global::Android.App.Application.Context.Assets?.List(packageDirectory);
         if (files == null)
             return [];
 
         return files
             .Where(name => name.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .Select(name => $"{CharactersDirectory}/{name}")
+            .Select(name => $"{packageDirectory}/{name}")
             .ToArray();
 #elif IOS || MACCATALYST
         var resourceRoot = Foundation.NSBundle.MainBundle.ResourcePath;
         var directory = string.IsNullOrEmpty(resourceRoot)
-            ? Path.Combine(AppContext.BaseDirectory, CharactersDirectory)
-            : Path.Combine(resourceRoot, CharactersDirectory);
-        return DiscoverAssetPathsFromDirectory(directory);
+            ? Path.Combine(AppContext.BaseDirectory, packageDirectory)
+            : Path.Combine(resourceRoot, packageDirectory);
+        return DiscoverAssetPathsFromDirectory(directory, packageDirectory);
 #elif WINDOWS
         string? packageRoot = null;
         try
@@ -56,30 +61,39 @@ internal static class LaboratoryCharacterModel
             // Unpackaged desktop builds do not have a Windows package identity.
         }
 
-        var directory = Path.Combine(packageRoot ?? AppContext.BaseDirectory, CharactersDirectory);
+        var directory = Path.Combine(packageRoot ?? AppContext.BaseDirectory, packageDirectory);
         if (!Directory.Exists(directory))
-            directory = Path.Combine(AppContext.BaseDirectory, CharactersDirectory);
-        return DiscoverAssetPathsFromDirectory(directory);
+            directory = Path.Combine(AppContext.BaseDirectory, packageDirectory);
+        return DiscoverAssetPathsFromDirectory(directory, packageDirectory);
 #else
-        return DiscoverAssetPathsFromDirectory(Path.Combine(AppContext.BaseDirectory, CharactersDirectory));
+        return DiscoverAssetPathsFromDirectory(Path.Combine(AppContext.BaseDirectory, packageDirectory), packageDirectory);
 #endif
     }
 
-    public static LaboratoryCharacterAsset[] LoadAll(float targetHeight = 1.75f)
+    public static LaboratoryCharacterAsset[] LoadAll(
+        float targetHeight = 1.75f,
+        Func<string, IReadOnlyDictionary<string, Quaternion>?>? boneRotationsForAsset = null)
     {
         var assetPaths = DiscoverAssetPaths();
         var assets = new LaboratoryCharacterAsset[assetPaths.Length];
         for (var index = 0; index < assetPaths.Length; index++)
-            assets[index] = Load(assetPaths[index], $"character_{index}", targetHeight);
+        {
+            var assetPath = assetPaths[index];
+            assets[index] = Load(assetPath, $"character_{index}", targetHeight, boneRotationsForAsset?.Invoke(assetPath));
+        }
         return assets;
     }
 
-    public static LaboratoryCharacterAsset Load(string assetPath = AssetPath, string texturePrefix = "character", float targetHeight = 1.75f)
+    public static LaboratoryCharacterAsset Load(
+        string assetPath = AssetPath,
+        string texturePrefix = "character",
+        float targetHeight = 1.75f,
+        IReadOnlyDictionary<string, Quaternion>? boneRotations = null)
     {
         using var assetStream = FileSystem.OpenAppPackageFileAsync(assetPath).GetAwaiter().GetResult();
         try
         {
-            return Load(assetStream, texturePrefix, targetHeight);
+            return Load(assetStream, texturePrefix, targetHeight, boneRotations) with { AssetPath = assetPath };
         }
         catch (InvalidDataException ex)
         {
@@ -87,7 +101,23 @@ internal static class LaboratoryCharacterModel
         }
     }
 
-    private static string[] DiscoverAssetPathsFromDirectory(string directory)
+    public static LaboratoryCharacterAsset LoadProp(
+        string assetPath,
+        string texturePrefix,
+        float fallbackExtent = 0.45f)
+    {
+        using var assetStream = FileSystem.OpenAppPackageFileAsync(assetPath).GetAwaiter().GetResult();
+        try
+        {
+            return LoadProp(assetStream, texturePrefix, fallbackExtent) with { AssetPath = assetPath };
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException($"Failed to load laboratory prop '{assetPath}': {ex.Message}", ex);
+        }
+    }
+
+    private static string[] DiscoverAssetPathsFromDirectory(string directory, string packageDirectory)
     {
         if (!Directory.Exists(directory))
             return [];
@@ -97,11 +127,29 @@ internal static class LaboratoryCharacterModel
             .Select(Path.GetFileName)
             .Where(name => !string.IsNullOrEmpty(name))
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .Select(name => $"{CharactersDirectory}/{name}")
+            .Select(name => $"{packageDirectory}/{name}")
             .ToArray();
     }
 
-    internal static LaboratoryCharacterAsset Load(Stream assetStream, string texturePrefix = "character", float targetHeight = 1.75f)
+    internal static LaboratoryCharacterAsset Load(
+        Stream assetStream,
+        string texturePrefix = "character",
+        float targetHeight = 1.75f,
+        IReadOnlyDictionary<string, Quaternion>? boneRotations = null) =>
+        LoadCore(assetStream, texturePrefix, normalizeCharacterHeight: true, targetSize: targetHeight, boneRotations);
+
+    internal static LaboratoryCharacterAsset LoadProp(
+        Stream assetStream,
+        string texturePrefix = "prop",
+        float fallbackExtent = 0.45f) =>
+        LoadCore(assetStream, texturePrefix, normalizeCharacterHeight: false, targetSize: fallbackExtent, boneRotations: null);
+
+    private static LaboratoryCharacterAsset LoadCore(
+        Stream assetStream,
+        string texturePrefix,
+        bool normalizeCharacterHeight,
+        float targetSize,
+        IReadOnlyDictionary<string, Quaternion>? boneRotations)
     {
         using var memory = new MemoryStream();
         assetStream.CopyTo(memory);
@@ -116,11 +164,11 @@ internal static class LaboratoryCharacterModel
             var materials = ReadMaterials(root, texturePrefix);
             var textures = ReadTextures(root, views, binary, texturePrefix);
             var nodes = root.GetProperty("nodes").EnumerateArray().ToArray();
-            var worldMatrices = BuildWorldMatrices(nodes);
+            var worldMatrices = BuildWorldMatrices(nodes, boneRotations);
             var skins = ReadSkins(root, accessors, views, binary, worldMatrices);
             var primitives = new List<LaboratoryCharacterPrimitive>();
-            var minimumY = float.PositiveInfinity;
-            var maximumY = float.NegativeInfinity;
+            var minBounds = new Vector3(float.PositiveInfinity);
+            var maxBounds = new Vector3(float.NegativeInfinity);
 
             for (var nodeIndex = 0; nodeIndex < nodes.Length; nodeIndex++)
             {
@@ -133,7 +181,7 @@ internal static class LaboratoryCharacterModel
                 {
                     var mode = primitive.TryGetProperty("mode", out var modeElement) ? modeElement.GetInt32() : 4;
                     if (mode != 4)
-                        throw new InvalidDataException("The laboratory GLB character uses an unsupported primitive mode.");
+                        throw new InvalidDataException("The laboratory GLB model uses an unsupported primitive mode.");
 
                     var attributes = primitive.GetProperty("attributes");
                     var positions = ReadVector3(accessors, views, binary, attributes.GetProperty("POSITION").GetInt32());
@@ -144,13 +192,13 @@ internal static class LaboratoryCharacterModel
                         ? ReadVector2(accessors, views, binary, texCoordElement.GetInt32())
                         : new Vector2[positions.Length];
                     if (normals.Length != positions.Length || texCoords.Length != positions.Length)
-                        throw new InvalidDataException("The laboratory GLB character vertex attributes have inconsistent lengths.");
+                        throw new InvalidDataException("The laboratory GLB model vertex attributes have inconsistent lengths.");
 
                     if (skinIndex >= 0)
                     {
                         if (!attributes.TryGetProperty("JOINTS_0", out var jointsElement) ||
                             !attributes.TryGetProperty("WEIGHTS_0", out var weightsElement))
-                            throw new InvalidDataException("The laboratory GLB character is missing skin weights.");
+                            throw new InvalidDataException("The laboratory GLB model is missing skin weights.");
                         SkinVertices(positions, normals,
                             ReadVector4Unsigned(accessors, views, binary, jointsElement.GetInt32()),
                             ReadVector4(accessors, views, binary, weightsElement.GetInt32()),
@@ -169,30 +217,69 @@ internal static class LaboratoryCharacterModel
                         ? ReadIndices(accessors, views, binary, indicesElement.GetInt32())
                         : Enumerable.Range(0, positions.Length).Select(index => (uint)index).ToArray();
                     if (indices.Length % 3 != 0 || indices.Any(index => index >= positions.Length))
-                        throw new InvalidDataException("The laboratory GLB character contains invalid triangle indices.");
+                        throw new InvalidDataException("The laboratory GLB model contains invalid triangle indices.");
 
                     foreach (var position in positions)
                     {
-                        minimumY = MathF.Min(minimumY, position.Y);
-                        maximumY = MathF.Max(maximumY, position.Y);
+                        minBounds = Vector3.Min(minBounds, position);
+                        maxBounds = Vector3.Max(maxBounds, position);
                     }
                     primitives.Add(new LaboratoryCharacterPrimitive(material.Texture, material.Transparent,
-                        material.ColorFactor, positions, normals, texCoords, indices));
+                        material.ColorFactor, material.EmissiveFactor, positions, normals, texCoords, indices));
                 }
             }
 
-            if (primitives.Count == 0 || !float.IsFinite(minimumY) || !float.IsFinite(maximumY) || maximumY <= minimumY)
-                throw new InvalidDataException("The laboratory GLB character contains no usable mesh.");
+            if (primitives.Count == 0 ||
+                !float.IsFinite(minBounds.X) || !float.IsFinite(minBounds.Y) || !float.IsFinite(minBounds.Z) ||
+                !float.IsFinite(maxBounds.X) || !float.IsFinite(maxBounds.Y) || !float.IsFinite(maxBounds.Z))
+                throw new InvalidDataException("The laboratory GLB model contains no usable mesh.");
 
-            var scale = targetHeight / (maximumY - minimumY);
-            foreach (var primitive in primitives)
-            for (var index = 0; index < primitive.Positions.Length; index++)
+            if (normalizeCharacterHeight)
             {
-                var position = primitive.Positions[index];
-                primitive.Positions[index] = new Vector3(position.X * scale, (position.Y - minimumY) * scale, position.Z * scale);
-            }
+                if (maxBounds.Y <= minBounds.Y)
+                    throw new InvalidDataException("The laboratory GLB character contains no usable height.");
 
-            return new LaboratoryCharacterAsset(primitives.ToArray(), textures.ToArray());
+                var scale = targetSize / (maxBounds.Y - minBounds.Y);
+                foreach (var primitive in primitives)
+                for (var index = 0; index < primitive.Positions.Length; index++)
+                {
+                    var position = primitive.Positions[index];
+                    primitive.Positions[index] = new Vector3(position.X * scale, (position.Y - minBounds.Y) * scale, position.Z * scale);
+                }
+
+                var bones = CollectNormalizedBones(root, nodes, worldMatrices, scale, new Vector3(0f, minBounds.Y * scale, 0f));
+                return new LaboratoryCharacterAsset(primitives.ToArray(), textures.ToArray(), bones);
+            }
+            else
+            {
+                var extent = maxBounds - minBounds;
+                var maxExtent = MathF.Max(extent.X, MathF.Max(extent.Y, extent.Z));
+                if (maxExtent <= 1e-6f)
+                    throw new InvalidDataException("The laboratory GLB prop has degenerate bounds.");
+
+                // Preserve authored meter scale when realistic (8 cm .. 1.6 m); auto-scale cm/mm exports.
+                var scale = maxExtent is < 0.08f or > 1.60f ? targetSize / maxExtent : 1f;
+                var scaledMin = minBounds * scale;
+                var scaledMax = maxBounds * scale;
+
+                // Keep the authored grip pivot if origin (0,0,0) is near the weapon; recenter if far off-origin.
+                const float pivotMargin = 0.15f;
+                var originNearBounds =
+                    scaledMin.X - pivotMargin <= 0f && scaledMax.X + pivotMargin >= 0f &&
+                    scaledMin.Y - pivotMargin <= 0f && scaledMax.Y + pivotMargin >= 0f &&
+                    scaledMin.Z - pivotMargin <= 0f && scaledMax.Z + pivotMargin >= 0f;
+                var offset = originNearBounds ? Vector3.Zero : (scaledMin + scaledMax) * 0.5f;
+
+                if (scale != 1f || offset != Vector3.Zero)
+                {
+                    foreach (var primitive in primitives)
+                    for (var index = 0; index < primitive.Positions.Length; index++)
+                        primitive.Positions[index] = primitive.Positions[index] * scale - offset;
+                }
+
+                var bones = CollectNormalizedBones(root, nodes, worldMatrices, scale, offset);
+                return new LaboratoryCharacterAsset(primitives.ToArray(), textures.ToArray(), bones);
+            }
         }
     }
 
@@ -253,8 +340,11 @@ internal static class LaboratoryCharacterModel
                     textureName = $"{texturePrefix}:{imageIndex}";
                 }
             }
+            var emissive = material.TryGetProperty("emissiveFactor", out var emissiveElement)
+                ? ReadVector3(emissiveElement)
+                : Vector3.Zero;
             var transparent = material.TryGetProperty("alphaMode", out var alphaMode) && alphaMode.GetString() == "BLEND";
-            return new Material(textureName, factor, transparent);
+            return new Material(textureName, factor, emissive, transparent);
         }).ToArray();
     }
 
@@ -307,7 +397,7 @@ internal static class LaboratoryCharacterModel
         return new LaboratoryCharacterTexture(textureName, width, height, pixels);
     }
 
-    private static Matrix4x4[] BuildWorldMatrices(JsonElement[] nodes)
+    private static Matrix4x4[] BuildWorldMatrices(JsonElement[] nodes, IReadOnlyDictionary<string, Quaternion>? boneRotations)
     {
         var parents = Enumerable.Repeat(-1, nodes.Length).ToArray();
         for (var parent = 0; parent < nodes.Length; parent++)
@@ -332,6 +422,13 @@ internal static class LaboratoryCharacterModel
             if (resolved[index])
                 return world[index];
             var local = ReadNodeTransform(nodes[index]);
+            if (boneRotations != null &&
+                nodes[index].TryGetProperty("name", out var nameElement) &&
+                nameElement.GetString() is { Length: > 0 } nodeName &&
+                boneRotations.TryGetValue(nodeName, out var extraRotation))
+            {
+                local = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(extraRotation)) * local;
+            }
             world[index] = parents[index] < 0 ? local : local * Resolve(parents[index], depth + 1);
             resolved[index] = true;
             return world[index];
@@ -340,6 +437,52 @@ internal static class LaboratoryCharacterModel
         for (var index = 0; index < nodes.Length; index++)
             Resolve(index, 0);
         return world;
+    }
+
+    private static IReadOnlyDictionary<string, Matrix4x4> CollectNormalizedBones(
+        JsonElement root,
+        JsonElement[] nodes,
+        Matrix4x4[] worldMatrices,
+        float scale,
+        Vector3 offset)
+    {
+        var result = new Dictionary<string, Matrix4x4>(StringComparer.Ordinal);
+        var preferredNodes = new HashSet<int>();
+        if (root.TryGetProperty("skins", out var skinsElement))
+        {
+            foreach (var skin in skinsElement.EnumerateArray())
+            foreach (var joint in skin.GetProperty("joints").EnumerateArray())
+                preferredNodes.Add(joint.GetInt32());
+        }
+
+        IEnumerable<int> indices = preferredNodes.Count > 0
+            ? preferredNodes
+            : Enumerable.Range(0, nodes.Length);
+
+        foreach (var nodeIndex in indices)
+        {
+            if ((uint)nodeIndex >= (uint)nodes.Length)
+                continue;
+            if (!nodes[nodeIndex].TryGetProperty("name", out var nameElement) ||
+                nameElement.GetString() is not { Length: > 0 } name ||
+                result.ContainsKey(name))
+                continue;
+
+            var m = worldMatrices[nodeIndex];
+            var xAxis = NormalizeOrDefault(new Vector3(m.M11, m.M12, m.M13));
+            var yAxis = NormalizeOrDefault(new Vector3(m.M21, m.M22, m.M23));
+            var zAxis = NormalizeOrDefault(Vector3.Cross(xAxis, yAxis));
+            yAxis = NormalizeOrDefault(Vector3.Cross(zAxis, xAxis));
+            var normalizedPos = m.Translation * scale - offset;
+
+            result[name] = new Matrix4x4(
+                xAxis.X, xAxis.Y, xAxis.Z, 0f,
+                yAxis.X, yAxis.Y, yAxis.Z, 0f,
+                zAxis.X, zAxis.Y, zAxis.Z, 0f,
+                normalizedPos.X, normalizedPos.Y, normalizedPos.Z, 1f);
+        }
+
+        return result;
     }
 
     private static Matrix4x4 ReadNodeTransform(JsonElement node)
@@ -571,15 +714,16 @@ internal static class LaboratoryCharacterModel
     private static Vector3 NormalizeOrDefault(Vector3 value) => value.LengthSquared() > 1e-12f ? Vector3.Normalize(value) : Vector3.UnitY;
     private static float GetComponent(Vector4 value, int component) => component switch { 0 => value.X, 1 => value.Y, 2 => value.Z, _ => value.W };
 
-    internal static Vector3 GetLitColor(Vector3 normal, Vector4 factor)
+    internal static Vector3 GetLitColor(Vector3 normal, Vector4 factor, Vector3 emissive = default)
     {
         var diffuse = 0.48f + 0.52f * MathF.Max(0f, Vector3.Dot(NormalizeOrDefault(normal), KeyLightDirection));
-        return new Vector3(factor.X, factor.Y, factor.Z) * diffuse;
+        var lit = new Vector3(factor.X, factor.Y, factor.Z) * diffuse;
+        return Vector3.Clamp(Vector3.Max(lit, emissive), Vector3.Zero, Vector3.One);
     }
 
-    private sealed record Material(string? Texture, Vector4 ColorFactor, bool Transparent)
+    private sealed record Material(string? Texture, Vector4 ColorFactor, Vector3 EmissiveFactor, bool Transparent)
     {
-        public static Material Default { get; } = new(null, Vector4.One, false);
+        public static Material Default { get; } = new(null, Vector4.One, Vector3.Zero, false);
     }
 
     private sealed record Skin(Matrix4x4[] Matrices);

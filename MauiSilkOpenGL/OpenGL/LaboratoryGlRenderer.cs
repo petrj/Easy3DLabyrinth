@@ -55,8 +55,10 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gl.Disable(EnableCap.CullFace);
         var snapshot = _laboratory.CreateSnapshot();
         var yaw = snapshot.Yaw * (MathF.PI / 180f);
+        var pitch = snapshot.Pitch * (MathF.PI / 180f);
+        var cosPitch = MathF.Cos(pitch);
         var camera = new Vector3(snapshot.Position.X, LaboratoryScene.PlayerEyeHeight, snapshot.Position.Y);
-        var target = camera + new Vector3(MathF.Sin(yaw), 0, MathF.Cos(yaw));
+        var target = camera + new Vector3(MathF.Sin(yaw) * cosPitch, MathF.Sin(pitch), MathF.Cos(yaw) * cosPitch);
         var view = Matrix4x4.CreateLookAt(camera, target, Vector3.UnitY);
         var size = window.FramebufferSize;
         var aspect = size.X > 0 && size.Y > 0 ? (float)size.X / size.Y : 1f;

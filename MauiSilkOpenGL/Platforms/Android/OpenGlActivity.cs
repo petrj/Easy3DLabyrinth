@@ -65,7 +65,9 @@ public class OpenGlActivity : AndroidActivity
         Left = 4,
         Right = 8,
         StrafeLeft = 16,
-        StrafeRight = 32
+        StrafeRight = 32,
+        LookUp = 64,
+        LookDown = 128
     }
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -227,6 +229,11 @@ public class OpenGlActivity : AndroidActivity
                     _game.Rotate(-deltaX * 0.3f);
                 else
                     _laboratory.Rotate(-deltaX * 0.3f);
+            },
+            deltaY =>
+            {
+                if (_sceneMode == GameSceneMode.Laboratory)
+                    _laboratory.LookVertical(-deltaY * 0.3f);
             })
         {
             ContentDescription = LocalizationManager.GetString("TouchDescription")
@@ -257,12 +264,18 @@ public class OpenGlActivity : AndroidActivity
             if (motion == null)
                 return;
             if (motion.Action == MotionEventActions.Down)
+            {
                 _lastTouchX = motion.GetX();
+                _lastTouchY = motion.GetY();
+            }
             else if (motion.Action == MotionEventActions.Move && motion.PointerCount == 1)
             {
                 var x = motion.GetX();
+                var y = motion.GetY();
                 _laboratory.Rotate(-((x - _lastTouchX) * 0.3f));
+                _laboratory.LookVertical(-((y - _lastTouchY) * 0.3f));
                 _lastTouchX = x;
+                _lastTouchY = y;
             }
             e.Handled = true;
             return;
@@ -601,8 +614,11 @@ public class OpenGlActivity : AndroidActivity
             ((discrete & TouchControlAction.StrafeRight) != 0 ? 1f : 0f) -
             ((discrete & TouchControlAction.StrafeLeft) != 0 ? 1f : 0f) +
             _stickStrafe, -1f, 1f);
+        var lookVerticalInput =
+            ((discrete & TouchControlAction.LookUp) != 0 ? 1f : 0f) -
+            ((discrete & TouchControlAction.LookDown) != 0 ? 1f : 0f);
 
-        if (moveInput == 0f && turnInput == 0f && strafeInput == 0f)
+        if (moveInput == 0f && turnInput == 0f && strafeInput == 0f && lookVerticalInput == 0f)
             return;
 
         if (_sceneMode == GameSceneMode.SpaceDemo)
@@ -624,6 +640,7 @@ public class OpenGlActivity : AndroidActivity
             if (moveInput != 0f) _laboratory.MoveForward(moveSpeed * moveInput * dt);
             if (turnInput != 0f) _laboratory.Rotate(-rotateSpeed * turnInput * dt);
             if (strafeInput != 0f) _laboratory.MoveSideways(moveSpeed * strafeInput * dt);
+            if (lookVerticalInput != 0f) _laboratory.LookVertical(rotateSpeed * lookVerticalInput * dt);
             return;
         }
 
@@ -702,6 +719,8 @@ public class OpenGlActivity : AndroidActivity
         Keycode.D or Keycode.DpadRight => TouchControlAction.Right,
         Keycode.Q or Keycode.ButtonL1 => TouchControlAction.StrafeLeft,
         Keycode.E or Keycode.ButtonR1 => TouchControlAction.StrafeRight,
+        Keycode.PageUp => TouchControlAction.LookUp,
+        Keycode.PageDown => TouchControlAction.LookDown,
         _ => TouchControlAction.None
     };
 

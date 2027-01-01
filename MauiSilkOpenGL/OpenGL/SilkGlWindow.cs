@@ -155,8 +155,10 @@ public class SilkGlWindow : IDisposable
                         case Key.Right: Laboratory.Rotate(key == Key.Left ? 9f : -9f); break;
                         case Key.Q: Laboratory.MoveSideways(-0.18f); break;
                         case Key.E: Laboratory.MoveSideways(0.18f); break;
+                        case Key.PageUp: Laboratory.LookVertical(6f); break;
+                        case Key.PageDown: Laboratory.LookVertical(-6f); break;
                     }
-                    return;
+                    continue;
                 }
 
                 if (SceneMode == GameSceneMode.Labyrinth)
@@ -609,14 +611,21 @@ public class SilkGlWindow : IDisposable
             if (_hasPreviousMousePosition)
             {
                 const float degreesPerPixel = 0.15f;
-                var delta = -((position.X - _previousMouseX) * degreesPerPixel);
+                var yawDelta = -((position.X - _previousMouseX) * degreesPerPixel);
                 if (SceneMode == GameSceneMode.Labyrinth)
-                    Game.Rotate(delta);
+                {
+                    Game.Rotate(yawDelta);
+                }
                 else
-                    Laboratory.Rotate(delta);
+                {
+                    Laboratory.Rotate(yawDelta);
+                    var pitchDelta = -((position.Y - _previousMouseY) * degreesPerPixel);
+                    Laboratory.LookVertical(pitchDelta);
+                }
             }
 
             _previousMouseX = position.X;
+            _previousMouseY = position.Y;
             _hasPreviousMousePosition = true;
             return;
         }

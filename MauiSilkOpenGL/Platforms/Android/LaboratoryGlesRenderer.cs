@@ -105,11 +105,13 @@ void main() {
         GLES20.GlClear(GLES20.GlColorBufferBit | GLES20.GlDepthBufferBit);
         var snapshot = _laboratory.CreateSnapshot();
         var yaw = snapshot.Yaw * (MathF.PI / 180f);
+        var pitch = snapshot.Pitch * (MathF.PI / 180f);
+        var cosPitch = MathF.Cos(pitch);
         var eyeX = snapshot.Position.X;
         var eyeY = LaboratoryScene.PlayerEyeHeight;
         var eyeZ = snapshot.Position.Y;
         Matrix.SetLookAtM(_view, 0, eyeX, eyeY, eyeZ,
-            eyeX + MathF.Sin(yaw), eyeY, eyeZ + MathF.Cos(yaw), 0, 1, 0);
+            eyeX + MathF.Sin(yaw) * cosPitch, eyeY + MathF.Sin(pitch), eyeZ + MathF.Cos(yaw) * cosPitch, 0, 1, 0);
         Matrix.MultiplyMM(_viewProjection, 0, _projection, 0, _view, 0);
 
         GLES20.GlUseProgram(_program);

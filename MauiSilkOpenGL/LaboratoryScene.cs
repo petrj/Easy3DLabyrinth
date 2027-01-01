@@ -24,13 +24,14 @@ public sealed class LaboratoryModel
     private readonly object _sync = new();
     private Vector2 _position;
     private float _yaw;
+    private float _pitch;
 
     public LaboratoryModel() => Reset();
 
     public LaboratorySnapshot CreateSnapshot()
     {
         lock (_sync)
-            return new LaboratorySnapshot(_position, _yaw);
+            return new LaboratorySnapshot(_position, _yaw, _pitch);
     }
 
     public void Reset()
@@ -39,6 +40,7 @@ public sealed class LaboratoryModel
         {
             _position = new Vector2(0f, 4.5f);
             _yaw = 180f;
+            _pitch = 0f;
         }
     }
 
@@ -64,6 +66,12 @@ public sealed class LaboratoryModel
     {
         lock (_sync)
             _yaw = (_yaw + degrees) % 360f;
+    }
+
+    public void LookVertical(float degrees)
+    {
+        lock (_sync)
+            _pitch = Math.Clamp(_pitch + degrees, -85f, 85f);
     }
 
     private void TryMove(Vector2 delta)
@@ -93,7 +101,7 @@ public sealed class LaboratoryModel
     }
 }
 
-public readonly record struct LaboratorySnapshot(Vector2 Position, float Yaw);
+public readonly record struct LaboratorySnapshot(Vector2 Position, float Yaw, float Pitch = 0f);
 
 internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount, bool Transparent = false);
 
@@ -118,8 +126,15 @@ internal static class LaboratoryScene
     {
         var vertices = new List<float>(100_000);
         var batches = new List<LaboratoryMeshBatch>();
-        var characterAssets = LaboratoryCharacterModel.LoadAll();
-        var characterTextures = characterAssets.SelectMany(asset => asset.Textures).ToArray();
+        var weaponAssets = LaboratoryWeapon.LoadAll();
+        var characterAssets = LaboratoryCharacterModel.LoadAll(
+            boneRotationsForAsset: assetPath =>
+                weaponAssets.Length > 0 && LaboratoryWeapon.ShouldAttachWeapon(assetPath)
+                    ? LaboratoryWeapon.RightHandPose
+                    : null);
+        var characterTextures = characterAssets.SelectMany(asset => asset.Textures)
+            .Concat(weaponAssets.SelectMany(asset => asset.Textures))
+            .ToArray();
 
         AddQuad(vertices, batches,
             new Vector3(-RoomHalfSize, 0, -RoomHalfSize),
@@ -155,9 +170,21 @@ internal static class LaboratoryScene
 
         AddLaboratoryFurnishings(vertices, batches);
 
+        var armedIndex = 0;
         var characterPositions = GetCharacterPositions(characterAssets.Length);
         for (var index = 0; index < characterAssets.Length; index++)
-            AddHumanoid(vertices, batches, characterAssets[index], characterPositions[index]);
+        {
+            var asset = characterAssets[index];
+            var position = characterPositions[index];
+            AddHumanoid(vertices, batches, asset, position);
+            if (weaponAssets.Length > 0 &&
+                LaboratoryWeapon.ShouldAttachWeapon(asset.AssetPath) &&
+                LaboratoryWeapon.TryGetRightHandAttachmentTransform(asset, out var weaponTransform))
+            {
+                var weapon = weaponAssets[armedIndex++ % weaponAssets.Length];
+                LaboratoryWeapon.AddWeapon(vertices, batches, weapon, weaponTransform * Matrix4x4.CreateTranslation(position));
+            }
+        }
 
         return new LaboratoryMesh(vertices.ToArray(), batches.ToArray(), characterTextures);
     }
@@ -332,7 +359,7 @@ internal static class LaboratoryScene
             {
                 var vertexIndex = (int)primitive.Indices[index + corner];
                 var normal = primitive.Normals[vertexIndex];
-                var color = LaboratoryCharacterModel.GetLitColor(normal, primitive.ColorFactor);
+                var color = LaboratoryCharacterModel.GetLitColor(normal, primitive.ColorFactor, primitive.EmissiveFactor);
                 AddVertex(vertices, position + primitive.Positions[vertexIndex], primitive.TextureCoordinates[vertexIndex], color);
             }
             AddBatch(batches, primitive.Texture, start, vertices.Count / FloatsPerVertex, primitive.Transparent);
@@ -421,7 +448,7 @@ internal static class LaboratoryScene
         vertices.Add(color.Z);
     }
 
-    private static void AddBatch(List<LaboratoryMeshBatch> batches, string? texture, int start, int end, bool transparent = false)
+    internal static void AddBatch(List<LaboratoryMeshBatch> batches, string? texture, int start, int end, bool transparent = false)
     {
         var count = end - start;
         if (count == 0)
