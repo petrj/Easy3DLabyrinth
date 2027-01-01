@@ -26,13 +26,13 @@ internal static class LaboratoryCharacterModel
     private const int MaximumTextureSize = 512;
     private static readonly Vector3 KeyLightDirection = Vector3.Normalize(new Vector3(-0.35f, 0.8f, 0.5f));
 
-    public static LaboratoryCharacterAsset Load()
+    public static LaboratoryCharacterAsset Load(string assetPath = AssetPath, string texturePrefix = "character", float targetHeight = 1.75f)
     {
-        using var assetStream = FileSystem.OpenAppPackageFileAsync(AssetPath).GetAwaiter().GetResult();
-        return Load(assetStream);
+        using var assetStream = FileSystem.OpenAppPackageFileAsync(assetPath).GetAwaiter().GetResult();
+        return Load(assetStream, texturePrefix, targetHeight);
     }
 
-    internal static LaboratoryCharacterAsset Load(Stream assetStream)
+    internal static LaboratoryCharacterAsset Load(Stream assetStream, string texturePrefix = "character", float targetHeight = 1.75f)
     {
         using var memory = new MemoryStream();
         assetStream.CopyTo(memory);
@@ -44,8 +44,8 @@ internal static class LaboratoryCharacterModel
             var binary = data.AsMemory(binaryOffset, binaryLength);
             var views = root.GetProperty("bufferViews").EnumerateArray().ToArray();
             var accessors = root.GetProperty("accessors").EnumerateArray().ToArray();
-            var materials = ReadMaterials(root);
-            var textures = ReadTextures(root, views, binary);
+            var materials = ReadMaterials(root, texturePrefix);
+            var textures = ReadTextures(root, views, binary, texturePrefix);
             var nodes = root.GetProperty("nodes").EnumerateArray().ToArray();
             var worldMatrices = BuildWorldMatrices(nodes);
             var skins = ReadSkins(root, accessors, views, binary, worldMatrices);
@@ -115,7 +115,7 @@ internal static class LaboratoryCharacterModel
             if (primitives.Count == 0 || !float.IsFinite(minimumY) || !float.IsFinite(maximumY) || maximumY <= minimumY)
                 throw new InvalidDataException("The laboratory GLB character contains no usable mesh.");
 
-            var scale = 1.75f / (maximumY - minimumY);
+            var scale = targetHeight / (maximumY - minimumY);
             foreach (var primitive in primitives)
             for (var index = 0; index < primitive.Positions.Length; index++)
             {
@@ -163,7 +163,7 @@ internal static class LaboratoryCharacterModel
         return (document, binaryOffset, binaryLength);
     }
 
-    private static Material[] ReadMaterials(JsonElement root)
+    private static Material[] ReadMaterials(JsonElement root, string texturePrefix)
     {
         if (!root.TryGetProperty("materials", out var materialsElement))
             return [Material.Default];
@@ -181,7 +181,7 @@ internal static class LaboratoryCharacterModel
                 {
                     var textureIndex = textureElement.GetProperty("index").GetInt32();
                     var imageIndex = textures[textureIndex].GetProperty("source").GetInt32();
-                    textureName = $"character:{imageIndex}";
+                    textureName = $"{texturePrefix}:{imageIndex}";
                 }
             }
             var transparent = material.TryGetProperty("alphaMode", out var alphaMode) && alphaMode.GetString() == "BLEND";
@@ -189,7 +189,7 @@ internal static class LaboratoryCharacterModel
         }).ToArray();
     }
 
-    private static LaboratoryCharacterTexture[] ReadTextures(JsonElement root, JsonElement[] views, ReadOnlyMemory<byte> binary)
+    private static LaboratoryCharacterTexture[] ReadTextures(JsonElement root, JsonElement[] views, ReadOnlyMemory<byte> binary, string texturePrefix)
     {
         if (!root.TryGetProperty("images", out var imagesElement))
             return [];
@@ -216,12 +216,12 @@ internal static class LaboratoryCharacterModel
             var encoded = binary.Slice(offset, length).ToArray();
             using var stream = new MemoryStream(encoded, writable: false);
             var decoded = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
-            result.Add(Resize(imageIndex, decoded));
+            result.Add(Resize($"{texturePrefix}:{imageIndex}", decoded));
         }
         return result.ToArray();
     }
 
-    private static LaboratoryCharacterTexture Resize(int imageIndex, ImageResult image)
+    private static LaboratoryCharacterTexture Resize(string textureName, ImageResult image)
     {
         var scale = Math.Max(1f, Math.Max(image.Width, image.Height) / (float)MaximumTextureSize);
         var width = Math.Max(1, (int)MathF.Ceiling(image.Width / scale));
@@ -235,7 +235,7 @@ internal static class LaboratoryCharacterModel
             var sourceY = Math.Min(image.Height - 1, (int)(y * scale));
             Buffer.BlockCopy(image.Data, (sourceY * image.Width + sourceX) * 4, pixels, (y * width + x) * 4, 4);
         }
-        return new LaboratoryCharacterTexture($"character:{imageIndex}", width, height, pixels);
+        return new LaboratoryCharacterTexture(textureName, width, height, pixels);
     }
 
     private static Matrix4x4[] BuildWorldMatrices(JsonElement[] nodes)

@@ -104,8 +104,10 @@ internal static class LaboratoryScene
     private const float RoomHeight = 4.8f;
     internal const float PlayerEyeHeight = 1.62f;
     private const int FloatsPerVertex = 8;
-    private static readonly LaboratoryCharacterAsset CharacterAsset = LaboratoryCharacterModel.Load();
-    public static IReadOnlyList<LaboratoryCharacterTexture> CharacterTextures => CharacterAsset.Textures;
+    private static readonly LaboratoryCharacterAsset FemaleCharacterAsset = LaboratoryCharacterModel.Load("Characters/lab_human_female.glb", "character", 1.75f);
+    private static readonly LaboratoryCharacterAsset SoldierCharacterAsset = LaboratoryCharacterModel.Load("Characters/lab_soldier.glb", "soldier", 1.9f);
+    public static IReadOnlyList<LaboratoryCharacterTexture> CharacterTextures { get; } =
+        FemaleCharacterAsset.Textures.Concat(SoldierCharacterAsset.Textures).ToArray();
 
     public static (float[] Vertices, LaboratoryMeshBatch[] Batches) CreateMesh()
     {
@@ -146,8 +148,8 @@ internal static class LaboratoryScene
 
         AddLaboratoryFurnishings(vertices, batches);
 
-        AddHumanoid(vertices, batches, new Vector3(-1.35f, 0, 0), false);
-        AddHumanoid(vertices, batches, new Vector3(1.35f, 0, 0), true);
+        AddHumanoid(vertices, batches, FemaleCharacterAsset, new Vector3(-1.35f, 0, 0), false);
+        AddHumanoid(vertices, batches, SoldierCharacterAsset, new Vector3(1.35f, 0, 0), true);
 
         return (vertices.ToArray(), batches.ToArray());
     }
@@ -284,9 +286,9 @@ internal static class LaboratoryScene
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
 
-    private static void AddHumanoid(List<float> vertices, List<LaboratoryMeshBatch> batches, Vector3 position, bool hero)
+    private static void AddHumanoid(List<float> vertices, List<LaboratoryMeshBatch> batches, LaboratoryCharacterAsset asset, Vector3 position, bool hero)
     {
-        foreach (var primitive in CharacterAsset.Primitives)
+        foreach (var primitive in asset.Primitives)
         {
             var start = vertices.Count / FloatsPerVertex;
             var tint = primitive.Texture == "character:7"
