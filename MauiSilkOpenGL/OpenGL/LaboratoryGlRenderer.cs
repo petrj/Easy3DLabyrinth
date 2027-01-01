@@ -47,7 +47,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         fixed (float* data = mesh.Vertices)
             _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(mesh.Vertices.Length * sizeof(float)), data, BufferUsageARB.StaticDraw);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, 0);
-        LoadTextures();
+        LoadTextures(mesh.CharacterTextures);
     }
 
     public void Render(ISilkWindow window)
@@ -96,7 +96,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gl.DrawArrays(PrimitiveType.Triangles, batch.FirstVertex, (uint)batch.VertexCount);
     }
 
-    private void LoadTextures()
+    private void LoadTextures(IReadOnlyList<LaboratoryCharacterTexture> characterTextures)
     {
         foreach (var name in new[] { "floor", "wall" })
         {
@@ -111,7 +111,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
                 _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)width, (uint)height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
             _textures.Add(name, texture);
         }
-        foreach (var characterTexture in LaboratoryScene.CharacterTextures)
+        foreach (var characterTexture in characterTextures)
         {
             var texture = _gl.GenTexture();
             _gl.BindTexture(TextureTarget.Texture2D, texture);

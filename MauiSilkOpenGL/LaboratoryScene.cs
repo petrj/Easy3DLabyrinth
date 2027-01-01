@@ -97,6 +97,11 @@ public readonly record struct LaboratorySnapshot(Vector2 Position, float Yaw);
 
 internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount, bool Transparent = false);
 
+internal readonly record struct LaboratoryMesh(
+    float[] Vertices,
+    LaboratoryMeshBatch[] Batches,
+    LaboratoryCharacterTexture[] CharacterTextures);
+
 internal static class LaboratoryScene
 {
     // Scene dimensions, movement distances, and character geometry are in meters.
@@ -104,15 +109,17 @@ internal static class LaboratoryScene
     private const float RoomHeight = 4.8f;
     internal const float PlayerEyeHeight = 1.62f;
     private const int FloatsPerVertex = 8;
-    private static readonly LaboratoryCharacterAsset FemaleCharacterAsset = LaboratoryCharacterModel.Load("Characters/lab_human_female.glb", "character", 1.75f);
-    private static readonly LaboratoryCharacterAsset SoldierCharacterAsset = LaboratoryCharacterModel.Load("Characters/lab_soldier.glb", "soldier", 1.9f);
-    public static IReadOnlyList<LaboratoryCharacterTexture> CharacterTextures { get; } =
-        FemaleCharacterAsset.Textures.Concat(SoldierCharacterAsset.Textures).ToArray();
+    private const int DefaultCharactersPerRow = 5;
+    private const float DefaultCharacterSpacing = 2.7f;
+    private const float MaxCharacterRowSpan = 13.0f;
+    private static readonly float[] CharacterRowZ = [0f, -1.7f, -5.0f, -6.8f, -8.6f, 2.0f, 7.0f, 8.8f];
 
-    public static (float[] Vertices, LaboratoryMeshBatch[] Batches) CreateMesh()
+    public static LaboratoryMesh CreateMesh()
     {
         var vertices = new List<float>(100_000);
         var batches = new List<LaboratoryMeshBatch>();
+        var characterAssets = LaboratoryCharacterModel.LoadAll();
+        var characterTextures = characterAssets.SelectMany(asset => asset.Textures).ToArray();
 
         AddQuad(vertices, batches,
             new Vector3(-RoomHalfSize, 0, -RoomHalfSize),
@@ -148,10 +155,39 @@ internal static class LaboratoryScene
 
         AddLaboratoryFurnishings(vertices, batches);
 
-        AddHumanoid(vertices, batches, FemaleCharacterAsset, new Vector3(-1.35f, 0, 0), false);
-        AddHumanoid(vertices, batches, SoldierCharacterAsset, new Vector3(1.35f, 0, 0), true);
+        var characterPositions = GetCharacterPositions(characterAssets.Length);
+        for (var index = 0; index < characterAssets.Length; index++)
+            AddHumanoid(vertices, batches, characterAssets[index], characterPositions[index]);
 
-        return (vertices.ToArray(), batches.ToArray());
+        return new LaboratoryMesh(vertices.ToArray(), batches.ToArray(), characterTextures);
+    }
+
+    internal static Vector3[] GetCharacterPositions(int count)
+    {
+        if (count <= 0)
+            return [];
+
+        var columns = count <= DefaultCharactersPerRow * CharacterRowZ.Length
+            ? DefaultCharactersPerRow
+            : (int)MathF.Ceiling((float)count / CharacterRowZ.Length);
+
+        var positions = new Vector3[count];
+        for (var index = 0; index < count; index++)
+        {
+            var row = index / columns;
+            var column = index % columns;
+            var rowStart = row * columns;
+            var rowCount = Math.Min(columns, count - rowStart);
+            var spacing = rowCount <= 1
+                ? 0f
+                : MathF.Min(DefaultCharacterSpacing, MaxCharacterRowSpan / (rowCount - 1));
+            var x = (column - (rowCount - 1) * 0.5f) * spacing;
+            var z = row < CharacterRowZ.Length
+                ? CharacterRowZ[row]
+                : CharacterRowZ[^1] + (row - CharacterRowZ.Length + 1) * 1.5f;
+            positions[index] = new Vector3(x, 0f, z);
+        }
+        return positions;
     }
 
     private static void AddFrontWall(List<float> vertices, List<LaboratoryMeshBatch> batches)
@@ -286,20 +322,17 @@ internal static class LaboratoryScene
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
 
-    private static void AddHumanoid(List<float> vertices, List<LaboratoryMeshBatch> batches, LaboratoryCharacterAsset asset, Vector3 position, bool hero)
+    private static void AddHumanoid(List<float> vertices, List<LaboratoryMeshBatch> batches, LaboratoryCharacterAsset asset, Vector3 position)
     {
         foreach (var primitive in asset.Primitives)
         {
             var start = vertices.Count / FloatsPerVertex;
-            var tint = primitive.Texture == "character:7"
-                ? hero ? new Vector3(0.82f, 0.94f, 1.08f) : new Vector3(1.12f, 0.76f, 0.72f)
-                : Vector3.One;
             for (var index = 0; index < primitive.Indices.Length; index += 3)
             for (var corner = 0; corner < 3; corner++)
             {
                 var vertexIndex = (int)primitive.Indices[index + corner];
                 var normal = primitive.Normals[vertexIndex];
-                var color = LaboratoryCharacterModel.GetLitColor(normal, primitive.ColorFactor) * tint;
+                var color = LaboratoryCharacterModel.GetLitColor(normal, primitive.ColorFactor);
                 AddVertex(vertices, position + primitive.Positions[vertexIndex], primitive.TextureCoordinates[vertexIndex], color);
             }
             AddBatch(batches, primitive.Texture, start, vertices.Count / FloatsPerVertex, primitive.Transparent);

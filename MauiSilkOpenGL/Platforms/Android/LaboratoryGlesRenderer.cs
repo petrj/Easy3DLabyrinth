@@ -18,6 +18,7 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private FloatBuffer? _vertices;
     private readonly Dictionary<string, int> _textures = new(StringComparer.Ordinal);
     private readonly LaboratoryMeshBatch[] _batches;
+    private readonly LaboratoryCharacterTexture[] _characterTextures;
     private int _program;
     private int _positionLocation;
     private int _textureCoordinateLocation;
@@ -32,6 +33,7 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
         _laboratory = laboratory;
         var mesh = LaboratoryScene.CreateMesh();
         _batches = mesh.Batches;
+        _characterTextures = mesh.CharacterTextures;
         var buffer = ByteBuffer.AllocateDirect(mesh.Vertices.Length * sizeof(float));
         buffer.Order(ByteOrder.NativeOrder());
         _vertices = buffer.AsFloatBuffer();
@@ -159,6 +161,7 @@ void main() {
 
     private void LoadTextures()
     {
+        _textures.Clear();
         foreach (var name in new[] { "floor", "wall" })
         {
             var pixels = LaboratoryScene.CreateTexture(name, 128, out var width, out var height);
@@ -175,7 +178,7 @@ void main() {
             GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, width, height, 0, GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
             _textures.Add(name, ids[0]);
         }
-        foreach (var characterTexture in LaboratoryScene.CharacterTextures)
+        foreach (var characterTexture in _characterTextures)
         {
             var pixelBuffer = ByteBuffer.AllocateDirect(characterTexture.Pixels.Length);
             pixelBuffer.Put(characterTexture.Pixels);

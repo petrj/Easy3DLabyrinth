@@ -39,14 +39,10 @@ HumanGen Web is configured interactively in the browser UI (there are no CLI/URL
 
 ## 3. Adding Multiple Characters to the Lab Scene
 
-Currently, the lab renderer loads a single hardcoded character:
+The lab scene automatically discovers and loads every `*.glb` file packaged in `MauiSilkOpenGL/Resources/Raw/Characters/`:
 
-- `MauiSilkOpenGL/LaboratoryCharacterModel.cs` hardcodes `AssetPath = "Characters/lab_human_female.glb"`.
-- `MauiSilkOpenGL/LaboratoryScene.cs` (`CreateMesh`) calls `AddHumanoid` twice with that same `CharacterAsset` at `(-1.35f, 0, 0)` and `(1.35f, 0, 0)`, applying a tint only to texture `"character:7"`.
-- `MauiSilkOpenGL/OpenGL/LaboratoryGlRenderer.cs` and `MauiSilkOpenGL/Platforms/Android/LaboratoryGlesRenderer.cs` upload all textures exposed by `LaboratoryScene.CharacterTextures`.
+- `LaboratoryCharacterModel.DiscoverAssetPaths()` enumerates all `*.glb` files in the packaged `Characters/` folder on Windows, Android, and Mac Catalyst, sorted alphabetically.
+- `LaboratoryCharacterModel.LoadAll()` loads each discovered `.glb` with a unique texture prefix (`character_0`, `character_1`, ...) and normalizes its height to `1.75f` meters.
+- `LaboratoryScene.CreateMesh()` places all discovered characters into the lab in centered rows facing the player spawn, returning the combined vertex buffer, batches, and character textures to both `LaboratoryGlRenderer` (desktop) and `LaboratoryGlesRenderer` (Android).
 
-To support multiple distinct characters (e.g. a soldier, different body types, different hairstyles):
-1. Place each exported `.glb` in `MauiSilkOpenGL/Resources/Raw/Characters/`.
-2. Update `LaboratoryCharacterModel.Load` to accept an asset path (and prefix texture names per asset, e.g. `"{assetKey}:{imageIndex}"`, so texture keys in `LaboratoryScene.CharacterTextures` do not collide).
-3. Update `LaboratoryScene` to load each `LaboratoryCharacterAsset`, expose all of their textures through `CharacterTextures`, and pass the desired asset into `AddHumanoid`.
-4. Remove or parameterize the hardcoded `"character:7"` shirt-tint check and the `1.75f` height normalization if characters should keep distinct heights or have different material indices.
+To add or remove characters from the lab, simply add or remove `.glb` files in `MauiSilkOpenGL/Resources/Raw/Characters/` and rebuild.

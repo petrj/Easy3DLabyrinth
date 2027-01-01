@@ -22,14 +22,83 @@ internal sealed record LaboratoryCharacterAsset(
 
 internal static class LaboratoryCharacterModel
 {
+    private const string CharactersDirectory = "Characters";
     private const string AssetPath = "Characters/lab_human_female.glb";
     private const int MaximumTextureSize = 512;
     private static readonly Vector3 KeyLightDirection = Vector3.Normalize(new Vector3(-0.35f, 0.8f, 0.5f));
 
+    public static string[] DiscoverAssetPaths()
+    {
+#if ANDROID
+        var files = global::Android.App.Application.Context.Assets?.List(CharactersDirectory);
+        if (files == null)
+            return [];
+
+        return files
+            .Where(name => name.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .Select(name => $"{CharactersDirectory}/{name}")
+            .ToArray();
+#elif IOS || MACCATALYST
+        var resourceRoot = Foundation.NSBundle.MainBundle.ResourcePath;
+        var directory = string.IsNullOrEmpty(resourceRoot)
+            ? Path.Combine(AppContext.BaseDirectory, CharactersDirectory)
+            : Path.Combine(resourceRoot, CharactersDirectory);
+        return DiscoverAssetPathsFromDirectory(directory);
+#elif WINDOWS
+        string? packageRoot = null;
+        try
+        {
+            packageRoot = global::Windows.ApplicationModel.Package.Current.InstalledLocation.Path;
+        }
+        catch
+        {
+            // Unpackaged desktop builds do not have a Windows package identity.
+        }
+
+        var directory = Path.Combine(packageRoot ?? AppContext.BaseDirectory, CharactersDirectory);
+        if (!Directory.Exists(directory))
+            directory = Path.Combine(AppContext.BaseDirectory, CharactersDirectory);
+        return DiscoverAssetPathsFromDirectory(directory);
+#else
+        return DiscoverAssetPathsFromDirectory(Path.Combine(AppContext.BaseDirectory, CharactersDirectory));
+#endif
+    }
+
+    public static LaboratoryCharacterAsset[] LoadAll(float targetHeight = 1.75f)
+    {
+        var assetPaths = DiscoverAssetPaths();
+        var assets = new LaboratoryCharacterAsset[assetPaths.Length];
+        for (var index = 0; index < assetPaths.Length; index++)
+            assets[index] = Load(assetPaths[index], $"character_{index}", targetHeight);
+        return assets;
+    }
+
     public static LaboratoryCharacterAsset Load(string assetPath = AssetPath, string texturePrefix = "character", float targetHeight = 1.75f)
     {
         using var assetStream = FileSystem.OpenAppPackageFileAsync(assetPath).GetAwaiter().GetResult();
-        return Load(assetStream, texturePrefix, targetHeight);
+        try
+        {
+            return Load(assetStream, texturePrefix, targetHeight);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException($"Failed to load laboratory character '{assetPath}': {ex.Message}", ex);
+        }
+    }
+
+    private static string[] DiscoverAssetPathsFromDirectory(string directory)
+    {
+        if (!Directory.Exists(directory))
+            return [];
+
+        return Directory.EnumerateFiles(directory)
+            .Where(path => path.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+            .Select(Path.GetFileName)
+            .Where(name => !string.IsNullOrEmpty(name))
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .Select(name => $"{CharactersDirectory}/{name}")
+            .ToArray();
     }
 
     internal static LaboratoryCharacterAsset Load(Stream assetStream, string texturePrefix = "character", float targetHeight = 1.75f)
