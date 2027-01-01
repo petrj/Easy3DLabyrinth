@@ -265,7 +265,7 @@ internal static class LaboratoryCharacterModel
             var skins = ReadSkins(root, accessors, views, binary, worldMatrices);
 
             var hasEmbeddedSkins = skins.Length > 0;
-            var (compactBonesRaw, nodeToCompactBone) = BuildCompactSkeleton(root, nodes, parents, worldMatrices, keepTypingFingers);
+            var (compactBonesRaw, nodeToCompactBone, restWorldMatrices) = BuildCompactSkeleton(root, nodes, parents, worldMatrices, skins, keepTypingFingers);
             var rawPrimitives = new List<SkinnedPrimitiveRaw>();
             var minBounds = new Vector3(float.PositiveInfinity);
             var maxBounds = new Vector3(float.NegativeInfinity);
@@ -381,7 +381,7 @@ internal static class LaboratoryCharacterModel
             if (hasEmbeddedSkins)
             {
                 normalizedBones = NormalizeCompactBones(compactBonesRaw, scale, offset);
-                var allNormalizedBones = CollectNormalizedBones(root, nodes, worldMatrices, scale, offset);
+                var allNormalizedBones = CollectNormalizedBones(root, nodes, restWorldMatrices, scale, offset);
                 rightHandBoneIndex = Array.FindIndex(normalizedBones, b => string.Equals(b.Name, "hand_r", StringComparison.Ordinal));
                 if (rightHandBoneIndex >= 0 &&
                     LaboratoryWeapon.TryGetRightHandAttachmentTransform(allNormalizedBones, out var restSocket))
@@ -396,6 +396,12 @@ internal static class LaboratoryCharacterModel
                 normalizedBones = CreateAutoHumanoidSkeleton(targetHeight);
                 AssignAutoHumanoidWeights(rawPrimitives, normalizedBones, targetHeight);
                 rightHandBoneIndex = Array.FindIndex(normalizedBones, b => string.Equals(b.Name, "hand_r", StringComparison.Ordinal));
+                if (rightHandBoneIndex >= 0)
+                {
+                    var autoBoneMap = normalizedBones.ToDictionary(b => b.Name, b => b.RestWorld, StringComparer.Ordinal);
+                    if (LaboratoryWeapon.TryGetRightHandAttachmentTransform(autoBoneMap, out var restSocket))
+                        rightHandWeaponLocal = restSocket * normalizedBones[rightHandBoneIndex].InverseBind;
+                }
             }
 
             var chunks = BuildSkinnedChunks(rawPrimitives);
@@ -723,6 +729,70 @@ internal static class LaboratoryCharacterModel
         return world;
     }
 
+    private static Matrix4x4[] BuildTranslationOnlyWorldMatrices(JsonElement[] nodes, int[] parents)
+    {
+        var world = new Matrix4x4[nodes.Length];
+        var resolved = new bool[nodes.Length];
+        Matrix4x4 Resolve(int index, int depth)
+        {
+            if (depth > nodes.Length)
+                throw new InvalidDataException("The laboratory character GLB node hierarchy contains a cycle.");
+            if (resolved[index])
+                return world[index];
+            var local = ReadNodeTransform(nodes[index]);
+            var translated = Matrix4x4.CreateTranslation(local.Translation);
+            world[index] = parents[index] < 0 ? translated : translated * Resolve(parents[index], depth + 1);
+            resolved[index] = true;
+            return world[index];
+        }
+
+        for (var index = 0; index < nodes.Length; index++)
+            Resolve(index, 0);
+        return world;
+    }
+
+    private static bool AreSkinsNearIdentity(Skin[] skins)
+    {
+        if (skins.Length == 0)
+            return false;
+        foreach (var skin in skins)
+        foreach (var m in skin.Matrices)
+        {
+            var err = MathF.Abs(m.M11 - 1f) + MathF.Abs(m.M22 - 1f) + MathF.Abs(m.M33 - 1f) + MathF.Abs(m.M44 - 1f)
+                    + MathF.Abs(m.M12) + MathF.Abs(m.M13) + MathF.Abs(m.M14)
+                    + MathF.Abs(m.M21) + MathF.Abs(m.M23) + MathF.Abs(m.M24)
+                    + MathF.Abs(m.M31) + MathF.Abs(m.M32) + MathF.Abs(m.M34)
+                    + MathF.Abs(m.M41) + MathF.Abs(m.M42) + MathF.Abs(m.M43);
+            if (err > 1e-2f)
+                return false;
+        }
+        return true;
+    }
+
+    private static readonly Dictionary<string, string> MakeHumanDefaultCanonicalNames = new(StringComparer.Ordinal)
+    {
+        ["root"]         = "pelvis",
+        ["spine05"]      = "spine_01",
+        ["spine03"]      = "spine_02",
+        ["spine01"]      = "spine_03",
+        ["neck01"]       = "neck_01",
+        ["head"]         = "head",
+        ["clavicle.L"]   = "clavicle_l",
+        ["upperarm01.L"] = "upperarm_l",
+        ["lowerarm01.L"] = "lowerarm_l",
+        ["wrist.L"]      = "hand_l",
+        ["clavicle.R"]   = "clavicle_r",
+        ["upperarm01.R"] = "upperarm_r",
+        ["lowerarm01.R"] = "lowerarm_r",
+        ["wrist.R"]      = "hand_r",
+        ["upperleg01.L"] = "thigh_l",
+        ["lowerleg01.L"] = "calf_l",
+        ["foot.L"]       = "foot_l",
+        ["upperleg01.R"] = "thigh_r",
+        ["lowerleg01.R"] = "calf_r",
+        ["foot.R"]       = "foot_r"
+    };
+
     private static readonly HashSet<string> TypingFingerRootBones = new(StringComparer.Ordinal)
     {
         "index_01_l", "middle_01_l", "ring_01_l", "pinky_01_l",
@@ -734,11 +804,12 @@ internal static class LaboratoryCharacterModel
         "ball_l", "ball_r", "clavicle_l", "clavicle_r"
     };
 
-    private static (List<RawCompactBone> Bones, Dictionary<int, int> NodeToBone) BuildCompactSkeleton(
+    private static (List<RawCompactBone> Bones, Dictionary<int, int> NodeToBone, Matrix4x4[] RestWorldMatrices) BuildCompactSkeleton(
         JsonElement root,
         JsonElement[] nodes,
         int[] parents,
         Matrix4x4[] worldMatrices,
+        Skin[] skins,
         bool keepTypingFingers)
     {
         var allJoints = new List<int>();
@@ -757,13 +828,27 @@ internal static class LaboratoryCharacterModel
         if (allJoints.Count == 0)
         {
             var single = new List<RawCompactBone> { new("Root", -1, Matrix4x4.Identity) };
-            return (single, new Dictionary<int, int>());
+            return (single, new Dictionary<int, int>(), worldMatrices);
         }
 
         string GetNodeName(int idx) =>
             nodes[idx].TryGetProperty("name", out var ne) && ne.GetString() is { Length: > 0 } name
                 ? name
                 : $"bone_{idx}";
+
+        // Detect MakeHuman Default 163-bone rig (root, spine05..01, upperleg01.L/R, lowerleg01.L/R, etc.)
+        // and collapse it cleanly onto our 20 canonical humanoid bones.
+        var allJointNames = new HashSet<string>(allJoints.Select(GetNodeName), StringComparer.Ordinal);
+        var isMakeHumanDefaultRig = allJointNames.Contains("upperleg01.L")
+                                 && allJointNames.Contains("lowerleg01.L")
+                                 && allJointNames.Contains("spine05");
+
+        // When HumanGen Web exports a MakeHuman Default rig while a preview pose is active, the raw mesh vertices
+        // remain in standing A-pose and IBM*world == Identity, while node rotations carry the preview pose.
+        // Using translation-only rest worlds keeps every joint pivot aligned with the standing A-pose mesh.
+        var effectiveRestWorlds = isMakeHumanDefaultRig && AreSkinsNearIdentity(skins)
+            ? BuildTranslationOnlyWorldMatrices(nodes, parents)
+            : worldMatrices;
 
         // Identify hand_l / hand_r joints so any descendant finger joints collapse onto their parent hand
         // (except the 8 typing finger root bones when keepTypingFingers is enabled).
@@ -792,12 +877,20 @@ internal static class LaboratoryCharacterModel
         foreach (var joint in allJoints)
         {
             var name = GetNodeName(joint);
-            if (keepTypingFingers && CollapsibleAuxiliaryBones.Contains(name))
-                continue;
-            if (FindHandAncestor(joint) >= 0)
+            if (isMakeHumanDefaultRig)
             {
-                if (!keepTypingFingers || !TypingFingerRootBones.Contains(name))
+                if (!MakeHumanDefaultCanonicalNames.ContainsKey(name))
                     continue;
+            }
+            else
+            {
+                if (keepTypingFingers && CollapsibleAuxiliaryBones.Contains(name))
+                    continue;
+                if (FindHandAncestor(joint) >= 0)
+                {
+                    if (!keepTypingFingers || !TypingFingerRootBones.Contains(name))
+                        continue;
+                }
             }
             if (keptJoints.Count < MaxSkinBones)
             {
@@ -835,7 +928,11 @@ internal static class LaboratoryCharacterModel
             while (p >= 0 && !nodeToBone.ContainsKey(p))
                 p = parents[p];
             var parentBone = p >= 0 ? nodeToBone[p] : -1;
-            bones.Add(new RawCompactBone(GetNodeName(nodeIndex), parentBone, worldMatrices[nodeIndex]));
+            var rawName = GetNodeName(nodeIndex);
+            var canonicalName = isMakeHumanDefaultRig && MakeHumanDefaultCanonicalNames.TryGetValue(rawName, out var mapped)
+                ? mapped
+                : rawName;
+            bones.Add(new RawCompactBone(canonicalName, parentBone, effectiveRestWorlds[nodeIndex]));
         }
 
         // Map all collapsed joints (e.g., fingers) to their nearest kept ancestor bone.
@@ -849,7 +946,7 @@ internal static class LaboratoryCharacterModel
             nodeToBone[joint] = p >= 0 ? nodeToBone[p] : 0;
         }
 
-        return (bones, nodeToBone);
+        return (bones, nodeToBone, effectiveRestWorlds);
     }
 
     private static LaboratoryBoneNode[] NormalizeCompactBones(

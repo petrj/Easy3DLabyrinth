@@ -89,6 +89,9 @@ To add new animated characters cleanly, follow these rig and animation details u
   - The full `game_engine` rig has 53 joints (30 finger joints). OpenGL ES 2.0 guarantees only 128 `vec4` vertex uniforms (~28–30 `mat4` matrices).
   - At load time, static finger poses (`LaboratoryWeapon.RightHandFingerPose` for `soldier*`, or curved `02`/`03` typing arch `OfficeTypingFingerPose` for `office_female*`) are baked into model space first; then collapsed finger joints merge onto their kept parent bone (`hand_l`/`hand_r` or `*_01_*`).
   - This keeps the live uniform palette at `uniform mat4 uBones[28]` (112 `vec4`s + 10 other `vec4`s = 122 < 128), safely within every OpenGL ES 2.0 device's limit.
+- **MakeHuman Default 163-Bone Rig Support**:
+  - Characters exported with MakeHuman/HumanGen Web's full 163-bone Default rig (`root`, `spine05..01`, `upperleg01.L/R`, `lowerleg01.L/R`, `foot.L/R`, `upperarm01.L/R`, `lowerarm01.L/R`, `wrist.L/R`, etc.) are automatically detected and collapsed onto the same 20 canonical humanoid bone names (`pelvis`, `thigh_l/r`, `calf_l/r`, `foot_l/r`, `spine_01..03`, `neck_01`, `head`, `clavicle_l/r`, `upperarm_l/r`, `lowerarm_l/r`, `hand_l/r`).
+  - If HumanGen Web exports a Default-rig `.glb` while a preview pose is active (where `IBM * nodeWorld ≈ Identity` keeps the raw standing A-pose mesh while node rotations carry the preview pose), `LaboratoryCharacterModel` reconstructs translation-only rest worlds so every joint pivot stays aligned with the standing mesh.
 - **Auto-Rig Fallback for Unskinned `.glb` Characters**:
   - If a `.glb` in `Characters/` has `skins: 0` (exported without a rig), `LaboratoryCharacterModel` generates an automatic 19-bone humanoid A-pose skeleton (`CreateAutoHumanoidSkeleton`) and smooth distance/capsule weights (`AssignAutoHumanoidWeights`) so the character can still walk.
   - **Best practice:** Always export new characters from HumanGen Web with the **`game_engine`** rig for the cleanest joint bending, seated poses, and exact `hand_r` weapon socket alignment (`hand_r`, `middle_01_r`, `thumb_01_r`).
@@ -109,7 +112,8 @@ All procedural rotations in `LaboratoryCharacterAnimator.cs` use `System.Numeric
 | Filename pattern in `Resources/Raw/Characters/` | Behavior |
 |---|---|
 | `soldier*.glb` | Equipped with a `.glb` weapon on `hand_r`, weapon-ready right arm sway, procedural walk & patrol loop |
-| `office_female*.glb` | Seated on the nearest empty PC chair (`lab_chair.glb` / `lab_desk_pc.glb`) with lowered pelvis, bent legs, and keyboard typing animation |
+| `office_female*.glb` | Seated on the nearest empty PC chair (`lab_chair.glb` / `lab_desk_pc.glb`) with lowered pelvis, bent legs, palms-down finger typing, and occasional head glances |
+| `woman_boss*.glb` / `boss*.glb` | Seated reclined behind the executive PC desk in the Boss's Office (through the right-wall doorway), with crossed legs up on the table, arms on the chair armrests, watching the PC and occasionally glancing toward the door |
 | `player.glb` | Controllable third-person player avatar (`W/S/A/D`, mouse/touch look, `PageUp`/`PageDown`) with camera positioned above and behind the player's head |
 | Any other `*.glb` | Placed in open floor grid, stationary in rest pose, unarmed |
 
@@ -118,7 +122,7 @@ Skinned characters, `.glb` weapons, and `.glb` lab props share one indexed `usho
 - `0..2`: `aPosition` (`vec3`)
 - `3..5`: `aNormal` (`vec3`)
 - `6..7`: `aTexCoord` (`vec2`)
-- `8..11`: `aJoints` (`vec4` — compact bone indices `0..23`)
+- `8..11`: `aJoints` (`vec4` — compact bone indices `0..27`)
 - `12..15`: `aWeights` (`vec4` — normalized blend weights)
 
 For weapons attached to `hand_r`, `RightHandWeaponLocal = RestWeaponSocket * InverseBind[hand_r]` is precomputed at load time; each frame, the weapon's live world matrix is `RightHandWeaponLocal * AnimatedWorld[hand_r] * CharacterWorldTransform`.

@@ -76,7 +76,29 @@ internal static class LaboratoryWeapon
             ["thumb_01_r"] = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 18f * DegreesToRadians)
                            * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 22f * DegreesToRadians),
             ["thumb_02_r"] = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 14f * DegreesToRadians)
-                           * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 28f * DegreesToRadians)
+                           * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 28f * DegreesToRadians),
+
+            // Equivalent right-hand finger curls for MakeHuman Default 163-bone rigs (finger1=thumb .. finger5=pinky).
+            ["finger2-1.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 28f * DegreesToRadians),
+            ["finger2-2.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 34f * DegreesToRadians),
+            ["finger2-3.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 22f * DegreesToRadians),
+
+            ["finger3-1.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 62f * DegreesToRadians),
+            ["finger3-2.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 68f * DegreesToRadians),
+            ["finger3-3.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 45f * DegreesToRadians),
+
+            ["finger4-1.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 66f * DegreesToRadians),
+            ["finger4-2.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 70f * DegreesToRadians),
+            ["finger4-3.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 45f * DegreesToRadians),
+
+            ["finger5-1.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 68f * DegreesToRadians),
+            ["finger5-2.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 68f * DegreesToRadians),
+            ["finger5-3.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 42f * DegreesToRadians),
+
+            ["finger1-1.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 18f * DegreesToRadians)
+                            * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 22f * DegreesToRadians),
+            ["finger1-2.R"] = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 14f * DegreesToRadians)
+                            * Quaternion.CreateFromAxisAngle(Vector3.UnitY, 28f * DegreesToRadians)
         };
 
     private static IReadOnlyDictionary<string, Quaternion> CreateRightHandPose()
@@ -94,14 +116,16 @@ internal static class LaboratoryWeapon
         IReadOnlyDictionary<string, Matrix4x4> bones,
         out Matrix4x4 transform)
     {
-        if (!bones.TryGetValue("hand_r", out var handMatrix))
+        // Support both HumanGen game_engine ("hand_r", "middle_01_r", "thumb_01_r")
+        // and MakeHuman Default 163-bone rigs ("wrist.R", "finger3-1.R", "finger1-1.R").
+        if (!TryGetBone(bones, "hand_r", "wrist.R", out var handMatrix))
         {
             transform = Matrix4x4.Identity;
             return false;
         }
 
-        if (bones.TryGetValue("middle_01_r", out var middleMatrix) &&
-            bones.TryGetValue("thumb_01_r", out var thumbMatrix))
+        if (TryGetBone(bones, "middle_01_r", "finger3-1.R", out var middleMatrix) &&
+            TryGetBone(bones, "thumb_01_r", "finger1-1.R", out var thumbMatrix))
         {
             var handPos = handMatrix.Translation;
             var middlePos = middleMatrix.Translation;
@@ -129,9 +153,25 @@ internal static class LaboratoryWeapon
             return true;
         }
 
-        transform = handMatrix;
+        // Fallback for auto-rigged unskinned characters: standard A-pose right palm socket.
+        var fallbackForward = Vector3.Normalize(new Vector3(-0.35f, -0.45f, 0.82f));
+        var fallbackPalmIn = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, fallbackForward));
+        var fallbackUp = Vector3.Normalize(Vector3.Cross(fallbackForward, fallbackPalmIn));
+        var fallbackOrigin = handMatrix.Translation + fallbackForward * 0.055f + fallbackPalmIn * 0.020f;
+        transform = new Matrix4x4(
+            fallbackPalmIn.X, fallbackPalmIn.Y, fallbackPalmIn.Z, 0f,
+            fallbackUp.X, fallbackUp.Y, fallbackUp.Z, 0f,
+            fallbackForward.X, fallbackForward.Y, fallbackForward.Z, 0f,
+            fallbackOrigin.X, fallbackOrigin.Y, fallbackOrigin.Z, 1f);
         return true;
     }
+
+    private static bool TryGetBone(
+        IReadOnlyDictionary<string, Matrix4x4> bones,
+        string primaryName,
+        string alternateName,
+        out Matrix4x4 matrix) =>
+        bones.TryGetValue(primaryName, out matrix) || bones.TryGetValue(alternateName, out matrix);
 
     public static void AddWeapon(
         List<float> vertices,

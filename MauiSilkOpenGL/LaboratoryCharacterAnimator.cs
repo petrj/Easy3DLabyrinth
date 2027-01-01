@@ -7,7 +7,8 @@ internal enum LaboratoryCharacterRole
     Static = 0,
     Soldier = 1,
     OfficeWorker = 2,
-    Player = 3
+    Player = 3,
+    Boss = 4
 }
 
 internal sealed record LaboratoryCharacterInstance(
@@ -67,6 +68,9 @@ internal sealed class LaboratoryCharacterAnimator
             return LaboratoryCharacterRole.Soldier;
         if (name.StartsWith("office_female", StringComparison.OrdinalIgnoreCase))
             return LaboratoryCharacterRole.OfficeWorker;
+        if (name.StartsWith("woman_boss", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("boss", StringComparison.OrdinalIgnoreCase))
+            return LaboratoryCharacterRole.Boss;
         return LaboratoryCharacterRole.Static;
     }
 
@@ -93,6 +97,11 @@ internal sealed class LaboratoryCharacterAnimator
 
             case LaboratoryCharacterRole.OfficeWorker:
                 EvaluateSeatedOfficeWorker(instance, elapsedSeconds, skinMatrices, out characterWorldTransform);
+                weaponWorldTransform = null;
+                return;
+
+            case LaboratoryCharacterRole.Boss:
+                EvaluateBossLegsOnDesk(instance, elapsedSeconds, skinMatrices, out characterWorldTransform);
                 weaponWorldTransform = null;
                 return;
 
@@ -194,6 +203,131 @@ internal sealed class LaboratoryCharacterAnimator
 
         for (var i = bones.Length; i < skinMatrices.Length; i++)
             skinMatrices[i] = Matrix4x4.Identity;
+    }
+
+    private void EvaluateBossLegsOnDesk(
+        LaboratoryCharacterInstance instance,
+        float elapsedSeconds,
+        Matrix4x4[] skinMatrices,
+        out Matrix4x4 characterWorldTransform)
+    {
+        var bones = instance.CharacterModel.Bones;
+        characterWorldTransform = Matrix4x4.CreateRotationY(instance.BaseYawDegrees * DegreesToRadians)
+            * Matrix4x4.CreateTranslation(instance.BasePosition);
+
+        if (bones.Length <= 1)
+        {
+            FillIdentity(skinMatrices);
+            return;
+        }
+
+        var t = elapsedSeconds + instance.PhaseOffset;
+        var breathe = MathF.Sin(t * 1.15f);
+        var footBob = MathF.Sin(t * 2.1f) * 3.5f;
+
+        // Mostly focused on the PC monitor to her right (-19 deg yaw); occasionally glances left (+52 deg) toward the office door.
+        const float glancePeriod = 9.0f;
+        var glanceLocal = t % glancePeriod;
+        float headYaw = -19f + 2.5f * MathF.Sin(t * 0.45f);
+        float headPitch = 10f + 1.2f * MathF.Sin(t * 0.7f);
+        if (glanceLocal > 6.2f && glanceLocal < 8.5f)
+        {
+            var g = (glanceLocal - 6.2f) / 2.3f;
+            var env = g < 0.28f
+                ? SmoothStep(g / 0.28f)
+                : g > 0.72f
+                    ? SmoothStep((1f - g) / 0.28f)
+                    : 1f;
+            headYaw = Lerp(headYaw, 52f, env);
+            headPitch = Lerp(headPitch, 4f, env);
+        }
+
+        for (var i = 0; i < bones.Length; i++)
+        {
+            var bone = bones[i];
+            var local = bone.RestLocal;
+            var rotation = GetBossBoneRotation(bone.Name, breathe, footBob, headYaw, headPitch);
+            if (rotation != Quaternion.Identity)
+                local = Matrix4x4.CreateFromQuaternion(rotation) * local;
+
+            // Lower pelvis onto the chair cushion so her reclined back rests on the backrest and heels rest on the tabletop.
+            if (string.Equals(bone.Name, "pelvis", StringComparison.Ordinal))
+                local.M42 -= 0.35f;
+
+            var world = bone.ParentIndex < 0 ? local : local * _animatedWorld[bone.ParentIndex];
+            _animatedWorld[i] = world;
+            skinMatrices[i] = bone.InverseBind * world;
+        }
+
+        for (var i = bones.Length; i < skinMatrices.Length; i++)
+            skinMatrices[i] = Matrix4x4.Identity;
+    }
+
+    private static Quaternion GetBossBoneRotation(
+        string boneName,
+        float breathe,
+        float footBob,
+        float headYaw,
+        float headPitch)
+    {
+        switch (boneName)
+        {
+            // Reclined comfortably back in the swivel chair, hips angled slightly left toward the door-side edge of the desk.
+            case "pelvis":
+                return RotY(8f) * RotX(-18f);
+
+            // Left leg stretched forward onto the door-side edge of the desk (X ~ 15.74, Y ~ 0.80, clear of keyboard & mug).
+            case "thigh_l":
+                return RotY(-4f) * RotX(-95.5f);
+
+            case "calf_l":
+                return RotX(13f);
+
+            case "foot_l":
+                return RotX(10f + footBob * 0.25f) * RotZ(-16f);
+
+            // Right leg casually crossed over her left ankle on the door-side edge of the desk, with a relaxed toe bob.
+            case "thigh_r":
+                return RotY(22f) * RotX(-103f);
+
+            case "calf_r":
+                return RotX(14f);
+
+            case "foot_r":
+                return RotX(8f + footBob) * RotZ(18f);
+
+            // Counter-rotate lower spine so her torso & arms stay squarely aligned with the chair backrest & armrests.
+            case "spine_01":
+                return RotY(-8f) * RotX(-4f - 0.5f * breathe);
+
+            case "spine_02":
+                return RotX(-3f - 0.4f * breathe);
+
+            case "spine_03":
+                return RotX(5f);
+
+            case "neck_01":
+                return RotX(8f + headPitch * 0.35f) * RotY(headYaw * 0.35f);
+
+            case "head":
+                return RotX(4f + headPitch * 0.65f + 0.6f * breathe) * RotY(headYaw * 0.65f);
+
+            // Relaxed executive arms resting naturally along both chair armrests.
+            case "upperarm_l":
+                return RotX(10f) * RotZ(-26f);
+
+            case "lowerarm_l":
+                return RotX(-12f) * RotY(-20f);
+
+            case "upperarm_r":
+                return RotX(10f) * RotZ(26f);
+
+            case "lowerarm_r":
+                return RotX(-12f) * RotY(20f);
+
+            default:
+                return Quaternion.Identity;
+        }
     }
 
     private void EvaluatePlayer(

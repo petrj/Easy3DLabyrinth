@@ -18,6 +18,9 @@ internal static class LaboratoryProps
         (new Vector3(5.16f, 0f, -2.53f), 180f)
     ];
 
+    public static readonly (Vector3 SeatPosition, float FacingYawDegrees) BossSeat =
+        (new Vector3(15.96f, 0f, 5.14f), 180f);
+
     private static readonly Dictionary<string, (Vector3 Position, float YawDegrees)[]> CuratedLayouts =
         new(StringComparer.OrdinalIgnoreCase)
         {
@@ -31,13 +34,18 @@ internal static class LaboratoryProps
             [
                 (new Vector3(-5.2f, 0f, -3.2f), 0f),
                 (new Vector3(0f, 0f, -3.2f), 0f),
-                (new Vector3(5.2f, 0f, -3.2f), 0f)
+                (new Vector3(5.2f, 0f, -3.2f), 0f),
+                // Executive PC desk inside the Boss's Office
+                (new Vector3(16.50f, 0f, 4.10f), 0f)
             ],
             ["lab_chair.glb"] =
             [
                 (new Vector3(-5.24f, 0f, -2.44f), 180f),
                 (new Vector3(-0.04f, 0f, -2.44f), 180f),
-                (new Vector3(5.16f, 0f, -2.44f), 180f)
+                (new Vector3(5.16f, 0f, -2.44f), 180f),
+                // Boss's swivel chair behind the desk + visitor chair in front
+                (new Vector3(15.96f, 0f, 5.18f), 180f),
+                (new Vector3(15.65f, 0f, 2.75f), 25f)
             ],
             ["lab_exam_table.glb"] =
             [
@@ -47,7 +55,10 @@ internal static class LaboratoryProps
             ["lab_cabinet.glb"] =
             [
                 (new Vector3(-9.1f, 0f, -1.1f), 0f),
-                (new Vector3(9.1f, 0f, -1.1f), 0f)
+                (new Vector3(9.1f, 0f, -1.1f), 0f),
+                // Executive storage cabinets along the back wall of the Boss's Office
+                (new Vector3(19.15f, 0f, 2.55f), -90f),
+                (new Vector3(19.15f, 0f, 7.25f), -90f)
             ],
             ["lab_bio_pod.glb"] =
             [

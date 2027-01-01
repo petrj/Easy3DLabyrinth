@@ -9,6 +9,12 @@ public sealed class LaboratoryModel
     private const float PlayerRadius = 0.32f;
     private const float RoomHalfSize = 12f;
     private const float DoorHalfWidth = 2f;
+    private const float BossOfficeMinX = 12.12f;
+    private const float BossOfficeMaxX = 20.0f;
+    private const float BossOfficeMinZ = 1.5f;
+    private const float BossOfficeMaxZ = 8.5f;
+    private const float BossDoorMinZ = 4.0f;
+    private const float BossDoorMaxZ = 6.0f;
     private static readonly (Vector2 Center, Vector2 HalfSize)[] Obstacles =
     [
         (new Vector2(-7f, -10.6f), new Vector2(1.75f, 0.9f)),
@@ -26,7 +32,12 @@ public sealed class LaboratoryModel
         (new Vector2(-11.2f, -5.2f), new Vector2(0.65f, 0.70f)),
         (new Vector2(11.2f, -5.2f), new Vector2(0.65f, 0.70f)),
         (new Vector2(-9.6f, 7.6f), new Vector2(0.75f, 0.75f)),
-        (new Vector2(9.6f, 7.6f), new Vector2(0.75f, 0.75f))
+        (new Vector2(9.6f, 7.6f), new Vector2(0.75f, 0.75f)),
+        // Boss's Office furnishings (executive desk + boss chair, visitor chair, cabinets)
+        (new Vector2(16.48f, 4.65f), new Vector2(1.02f, 1.02f)),
+        (new Vector2(15.65f, 2.75f), new Vector2(0.38f, 0.38f)),
+        (new Vector2(19.15f, 2.55f), new Vector2(0.55f, 0.85f)),
+        (new Vector2(19.15f, 7.25f), new Vector2(0.55f, 0.85f))
     ];
     private readonly object _sync = new();
     private readonly Stopwatch _movementClock = Stopwatch.StartNew();
@@ -110,12 +121,23 @@ public sealed class LaboratoryModel
 
     private static bool CanOccupy(Vector2 position)
     {
-        if (MathF.Abs(position.X) + PlayerRadius > RoomHalfSize - 0.08f ||
-            position.Y - PlayerRadius < -RoomHalfSize + 0.08f)
-            return false;
+        var inLab = position.X - PlayerRadius >= -RoomHalfSize + 0.08f &&
+                    position.X + PlayerRadius <= RoomHalfSize - 0.08f &&
+                    position.Y - PlayerRadius >= -RoomHalfSize + 0.08f &&
+                    (position.Y + PlayerRadius <= RoomHalfSize - 0.08f ||
+                     MathF.Abs(position.X) + PlayerRadius <= DoorHalfWidth);
 
-        if (position.Y + PlayerRadius > RoomHalfSize - 0.08f &&
-            MathF.Abs(position.X) + PlayerRadius > DoorHalfWidth)
+        var inBossOffice = position.X - PlayerRadius >= BossOfficeMinX + 0.08f &&
+                           position.X + PlayerRadius <= BossOfficeMaxX - 0.08f &&
+                           position.Y - PlayerRadius >= BossOfficeMinZ + 0.08f &&
+                           position.Y + PlayerRadius <= BossOfficeMaxZ - 0.08f;
+
+        var inBossDoorway = position.X >= RoomHalfSize - 0.08f - PlayerRadius &&
+                            position.X <= BossOfficeMinX + 0.08f + PlayerRadius &&
+                            position.Y - PlayerRadius >= BossDoorMinZ + 0.06f &&
+                            position.Y + PlayerRadius <= BossDoorMaxZ - 0.06f;
+
+        if (!inLab && !inBossOffice && !inBossDoorway)
             return false;
 
         return !Obstacles.Any(obstacle =>
@@ -151,6 +173,18 @@ internal static class LaboratoryScene
     // Scene dimensions, movement distances, and character geometry are in meters.
     private const float RoomHalfSize = 12f;
     private const float RoomHeight = 4.8f;
+    private const float BossOfficeWallThickness = 0.12f;
+    private const float BossOfficeMinX = RoomHalfSize + BossOfficeWallThickness;
+    private const float BossOfficeMaxX = 20.0f;
+    private const float BossOfficeMinZ = 1.5f;
+    private const float BossOfficeMaxZ = 8.5f;
+    private const float BossDoorMinZ = 4.0f;
+    private const float BossDoorMaxZ = 6.0f;
+    private const float BossDoorHeight = 2.5f;
+    private const float BossWindowMinZ = 6.35f;
+    private const float BossWindowMaxZ = 8.05f;
+    private const float BossWindowMinY = 1.15f;
+    private const float BossWindowMaxY = 2.35f;
     internal const float PlayerEyeHeight = 1.62f;
     private const float ThirdPersonPivotHeight = 1.70f;
     private const float ThirdPersonCameraDistance = 1.90f;
@@ -183,18 +217,43 @@ internal static class LaboratoryScene
         var pivot = new Vector3(snapshot.Position.X, ThirdPersonPivotHeight, snapshot.Position.Y);
         var desiredOffset = -forward * ThirdPersonCameraDistance + new Vector3(0f, ThirdPersonCameraHeightAboveHead, 0f);
         var maxT = 1.0f;
-        const float wallLimit = RoomHalfSize - 0.35f;
+        const float wallMargin = 0.35f;
         const float minY = 0.35f;
         const float maxY = RoomHeight - 0.28f;
 
+        var inBossOffice = pivot.X >= RoomHalfSize + BossOfficeWallThickness * 0.5f;
+        var minX = inBossOffice ? BossOfficeMinX + wallMargin : -RoomHalfSize + wallMargin;
+        var maxX = inBossOffice ? BossOfficeMaxX - wallMargin : RoomHalfSize - wallMargin;
+        var minZ = inBossOffice ? BossOfficeMinZ + wallMargin : -RoomHalfSize + wallMargin;
+        var maxZ = inBossOffice ? BossOfficeMaxZ - wallMargin : RoomHalfSize - wallMargin;
+
+        // Allow the camera ray to pass cleanly through the Boss's Office doorway without snagging on the dividing wall.
         if (MathF.Abs(desiredOffset.X) > 1e-4f)
         {
-            var limitX = desiredOffset.X > 0f ? wallLimit : -wallLimit;
+            var tDoor = (RoomHalfSize + BossOfficeWallThickness * 0.5f - pivot.X) / desiredOffset.X;
+            if (tDoor > 0f && tDoor < 1f)
+            {
+                var doorCross = pivot + desiredOffset * tDoor;
+                if (doorCross.Z >= BossDoorMinZ + 0.22f &&
+                    doorCross.Z <= BossDoorMaxZ - 0.22f &&
+                    doorCross.Y <= BossDoorHeight - 0.15f)
+                {
+                    if (inBossOffice)
+                        minX = -RoomHalfSize + wallMargin;
+                    else
+                        maxX = BossOfficeMaxX - wallMargin;
+                }
+            }
+        }
+
+        if (MathF.Abs(desiredOffset.X) > 1e-4f)
+        {
+            var limitX = desiredOffset.X > 0f ? maxX : minX;
             maxT = MathF.Min(maxT, (limitX - pivot.X) / desiredOffset.X);
         }
         if (MathF.Abs(desiredOffset.Z) > 1e-4f)
         {
-            var limitZ = desiredOffset.Z > 0f ? wallLimit : -wallLimit;
+            var limitZ = desiredOffset.Z > 0f ? maxZ : minZ;
             maxT = MathF.Min(maxT, (limitZ - pivot.Z) / desiredOffset.Z);
         }
         if (MathF.Abs(desiredOffset.Y) > 1e-4f)
@@ -245,7 +304,7 @@ internal static class LaboratoryScene
         {
             if (roles[index] == LaboratoryCharacterRole.OfficeWorker)
                 officeWorkerIndices.Add(index);
-            else if (roles[index] != LaboratoryCharacterRole.Player)
+            else if (roles[index] != LaboratoryCharacterRole.Player && roles[index] != LaboratoryCharacterRole.Boss)
                 floorNpcIndices.Add(index);
         }
 
@@ -271,6 +330,20 @@ internal static class LaboratoryScene
                     PatrolHalfDistance: 0f,
                     PhaseOffset: 0f,
                     Role: LaboratoryCharacterRole.Player);
+                continue;
+            }
+
+            if (role == LaboratoryCharacterRole.Boss)
+            {
+                var bossSeat = LaboratoryProps.BossSeat;
+                characters[index] = new LaboratoryCharacterInstance(
+                    model,
+                    WeaponModel: null,
+                    BasePosition: bossSeat.SeatPosition,
+                    BaseYawDegrees: bossSeat.FacingYawDegrees,
+                    PatrolHalfDistance: 0f,
+                    PhaseOffset: index * 1.3f,
+                    Role: LaboratoryCharacterRole.Boss);
                 continue;
             }
 
@@ -415,10 +488,7 @@ internal static class LaboratoryScene
             new Vector3(-RoomHalfSize, 0f, -RoomHalfSize),
             new Vector3(-RoomHalfSize, 0f, RoomHalfSize),
             0f, RoomHeight, new Vector3(0.88f, 0.90f, 0.92f));
-        AddWallQuad(vertices, batches,
-            new Vector3(RoomHalfSize, 0f, RoomHalfSize),
-            new Vector3(RoomHalfSize, 0f, -RoomHalfSize),
-            0f, RoomHeight, new Vector3(0.96f, 0.97f, 0.98f));
+        AddRightWallWithBossDoor(vertices, batches);
         AddWallQuad(vertices, batches,
             new Vector3(-RoomHalfSize, 0f, -RoomHalfSize),
             new Vector3(RoomHalfSize, 0f, -RoomHalfSize),
@@ -443,6 +513,170 @@ internal static class LaboratoryScene
                 b, new Vector2((x1 + RoomHalfSize) / 4f, (z0 + RoomHalfSize) / 4f), CeilingVertexColor(x1, z0),
                 c, new Vector2((x1 + RoomHalfSize) / 4f, (z1 + RoomHalfSize) / 4f), CeilingVertexColor(x1, z1),
                 d, new Vector2((x0 + RoomHalfSize) / 4f, (z1 + RoomHalfSize) / 4f), CeilingVertexColor(x0, z1));
+        }
+        AddBatch(batches, "ceiling", ceilingStart, vertices.Count / FloatsPerVertex);
+
+        AddBossOfficeRoom(vertices, batches);
+    }
+
+    private static void AddRightWallWithBossDoor(List<float> vertices, List<LaboratoryMeshBatch> batches)
+    {
+        var x = RoomHalfSize;
+        var labRightTint = new Vector3(0.96f, 0.97f, 0.98f);
+
+        // South of sidelight window (Z = 12 .. 8.05)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, RoomHalfSize), new Vector3(x, 0f, BossWindowMaxZ),
+            0f, RoomHeight, labRightTint, uStart: 0f);
+        // Below and above sidelight window (Z = 8.05 .. 6.35)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, BossWindowMaxZ), new Vector3(x, 0f, BossWindowMinZ),
+            0f, BossWindowMinY, labRightTint, uStart: (RoomHalfSize - BossWindowMaxZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, BossWindowMaxZ), new Vector3(x, 0f, BossWindowMinZ),
+            BossWindowMaxY, RoomHeight, labRightTint, uStart: (RoomHalfSize - BossWindowMaxZ) / 4f);
+        // Pillar between sidelight window and doorway (Z = 6.35 .. 6.0)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, BossWindowMinZ), new Vector3(x, 0f, BossDoorMaxZ),
+            0f, RoomHeight, labRightTint, uStart: (RoomHalfSize - BossWindowMinZ) / 4f);
+        // Header above Boss's Office doorway (Z = 6.0 .. 4.0)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, BossDoorMaxZ), new Vector3(x, 0f, BossDoorMinZ),
+            BossDoorHeight, RoomHeight, labRightTint, uStart: (RoomHalfSize - BossDoorMaxZ) / 4f);
+        // North of doorway (Z = 4.0 .. -12)
+        AddWallQuad(vertices, batches,
+            new Vector3(x, 0f, BossDoorMinZ), new Vector3(x, 0f, -RoomHalfSize),
+            0f, RoomHeight, labRightTint, uStart: (RoomHalfSize - BossDoorMinZ) / 4f);
+
+        // Executive dark-walnut / brushed-bronze doorframe and open hinged door into the Boss's Office.
+        var doorCenterX = RoomHalfSize + BossOfficeWallThickness * 0.5f;
+        var frameColor = new Vector4(0.24f, 0.17f, 0.13f, 1f);
+        var brassColor = new Vector4(0.76f, 0.64f, 0.36f, 1f);
+        var doorPanelColor = new Vector4(0.34f, 0.22f, 0.15f, 1f);
+
+        // Door jambs & header
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, BossDoorHeight * 0.5f, BossDoorMinZ - 0.06f), new Vector3(0.26f, BossDoorHeight, 0.14f), frameColor);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, BossDoorHeight * 0.5f, BossDoorMaxZ + 0.06f), new Vector3(0.26f, BossDoorHeight, 0.14f), frameColor);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, BossDoorHeight + 0.08f, (BossDoorMinZ + BossDoorMaxZ) * 0.5f), new Vector3(0.28f, 0.18f, (BossDoorMaxZ - BossDoorMinZ) + 0.26f), frameColor);
+        // Sleek brass executive nameplate plaque centered above the doorway on the lab side
+        AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.04f, BossDoorHeight + 0.30f, (BossDoorMinZ + BossDoorMaxZ) * 0.5f), new Vector3(0.04f, 0.14f, 0.72f), frameColor);
+        AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.065f, BossDoorHeight + 0.30f, (BossDoorMinZ + BossDoorMaxZ) * 0.5f), new Vector3(0.02f, 0.08f, 0.58f), brassColor);
+
+        // Open executive door panel swung cleanly into the Boss's Office (hinged at Z = BossDoorMinZ)
+        AddLitBox(vertices, batches, new Vector3(BossOfficeMinX + 0.70f, (BossDoorHeight - 0.04f) * 0.5f, BossDoorMinZ + 0.07f), new Vector3(1.36f, BossDoorHeight - 0.04f, 0.09f), doorPanelColor);
+        AddLitBox(vertices, batches, new Vector3(BossOfficeMinX + 1.24f, 1.06f, BossDoorMinZ + 0.14f), new Vector3(0.16f, 0.04f, 0.06f), brassColor);
+        AddLitBox(vertices, batches, new Vector3(BossOfficeMinX + 1.24f, 1.06f, BossDoorMinZ), new Vector3(0.16f, 0.04f, 0.06f), brassColor);
+
+        // Framed observation sidelight window beside the door with thin vertical mullion
+        var winCenterZ = (BossWindowMinZ + BossWindowMaxZ) * 0.5f;
+        var winWidth = BossWindowMaxZ - BossWindowMinZ;
+        var winHeight = BossWindowMaxY - BossWindowMinY;
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, BossWindowMinY - 0.04f, winCenterZ), new Vector3(0.24f, 0.09f, winWidth + 0.12f), frameColor);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, BossWindowMaxY + 0.04f, winCenterZ), new Vector3(0.24f, 0.09f, winWidth + 0.12f), frameColor);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, (BossWindowMinY + BossWindowMaxY) * 0.5f, BossWindowMinZ - 0.03f), new Vector3(0.24f, winHeight, 0.08f), frameColor);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, (BossWindowMinY + BossWindowMaxY) * 0.5f, BossWindowMaxZ + 0.03f), new Vector3(0.24f, winHeight, 0.08f), frameColor);
+        AddLitBox(vertices, batches, new Vector3(doorCenterX, (BossWindowMinY + BossWindowMaxY) * 0.5f, winCenterZ), new Vector3(0.08f, winHeight, 0.05f), frameColor);
+    }
+
+    private static void AddBossOfficeRoom(List<float> vertices, List<LaboratoryMeshBatch> batches)
+    {
+        // Warm executive floor (subdivided 3x3 for soft wall ambient occlusion) + doorway threshold floor strip.
+        var floorStart = vertices.Count / FloatsPerVertex;
+        const int gxCount = 3;
+        const int gzCount = 3;
+        var dx = (BossOfficeMaxX - BossOfficeMinX) / gxCount;
+        var dz = (BossOfficeMaxZ - BossOfficeMinZ) / gzCount;
+        var officeFloorTint = new Vector3(0.95f, 0.80f, 0.66f);
+
+        Vector3 OfficeFloorColor(float x, float z)
+        {
+            var wallDist = MathF.Min(
+                MathF.Min(x - BossOfficeMinX, BossOfficeMaxX - x),
+                MathF.Min(z - BossOfficeMinZ, BossOfficeMaxZ - z));
+            var ao = Math.Clamp(0.74f + wallDist * 0.10f, 0.74f, 1.0f);
+            return officeFloorTint * ao;
+        }
+
+        for (var gz = 0; gz < gzCount; gz++)
+        for (var gx = 0; gx < gxCount; gx++)
+        {
+            var x0 = BossOfficeMinX + gx * dx;
+            var x1 = x0 + dx;
+            var z0 = BossOfficeMinZ + gz * dz;
+            var z1 = z0 + dz;
+            AddShadedTexturedQuad(vertices,
+                new Vector3(x0, 0f, z0), new Vector2(x0 / 4f, z0 / 4f), OfficeFloorColor(x0, z0),
+                new Vector3(x1, 0f, z0), new Vector2(x1 / 4f, z0 / 4f), OfficeFloorColor(x1, z0),
+                new Vector3(x1, 0f, z1), new Vector2(x1 / 4f, z1 / 4f), OfficeFloorColor(x1, z1),
+                new Vector3(x0, 0f, z1), new Vector2(x0 / 4f, z1 / 4f), OfficeFloorColor(x0, z1));
+        }
+
+        // Threshold strip connecting Lab (X = 12.0) to Boss's Office (X = 12.12) inside doorway
+        AddShadedTexturedQuad(vertices,
+            new Vector3(RoomHalfSize, 0f, BossDoorMinZ), new Vector2(RoomHalfSize / 4f, BossDoorMinZ / 4f), officeFloorTint * 0.86f,
+            new Vector3(BossOfficeMinX, 0f, BossDoorMinZ), new Vector2(BossOfficeMinX / 4f, BossDoorMinZ / 4f), officeFloorTint * 0.86f,
+            new Vector3(BossOfficeMinX, 0f, BossDoorMaxZ), new Vector2(BossOfficeMinX / 4f, BossDoorMaxZ / 4f), officeFloorTint * 0.86f,
+            new Vector3(RoomHalfSize, 0f, BossDoorMaxZ), new Vector2(RoomHalfSize / 4f, BossDoorMaxZ / 4f), officeFloorTint * 0.86f);
+        AddBatch(batches, "floor", floorStart, vertices.Count / FloatsPerVertex);
+
+        // Rich executive carpet rug centered beneath the Boss's desk and chairs.
+        AddLitBox(vertices, batches, new Vector3(16.35f, 0.008f, 4.55f), new Vector3(4.80f, 0.016f, 4.40f), new Vector4(0.36f, 0.28f, 0.20f, 1f));
+        AddLitBox(vertices, batches, new Vector3(16.35f, 0.012f, 4.55f), new Vector3(4.46f, 0.014f, 4.06f), new Vector4(0.28f, 0.13f, 0.15f, 1f));
+
+        // Warm executive interior walls around the Boss's Office.
+        var officeWallTint = new Vector3(0.98f, 0.91f, 0.81f);
+        var officeSideTint = new Vector3(0.92f, 0.85f, 0.76f);
+        // Far east wall (X = BossOfficeMaxX)
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMaxX, 0f, BossOfficeMaxZ),
+            new Vector3(BossOfficeMaxX, 0f, BossOfficeMinZ),
+            0f, RoomHeight, officeWallTint);
+        // North wall (Z = BossOfficeMinZ)
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMinX, 0f, BossOfficeMinZ),
+            new Vector3(BossOfficeMaxX, 0f, BossOfficeMinZ),
+            0f, RoomHeight, officeSideTint);
+        // South wall (Z = BossOfficeMaxZ)
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMaxX, 0f, BossOfficeMaxZ),
+            new Vector3(BossOfficeMinX, 0f, BossOfficeMaxZ),
+            0f, RoomHeight, officeSideTint);
+
+        // West interior wall (X = BossOfficeMinX, facing into the office) with matching door & sidelight openings.
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMinX, 0f, BossOfficeMinZ), new Vector3(BossOfficeMinX, 0f, BossDoorMinZ),
+            0f, RoomHeight, officeWallTint, uStart: 0f);
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMinX, 0f, BossDoorMinZ), new Vector3(BossOfficeMinX, 0f, BossDoorMaxZ),
+            BossDoorHeight, RoomHeight, officeWallTint, uStart: (BossDoorMinZ - BossOfficeMinZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMinX, 0f, BossDoorMaxZ), new Vector3(BossOfficeMinX, 0f, BossWindowMinZ),
+            0f, RoomHeight, officeWallTint, uStart: (BossDoorMaxZ - BossOfficeMinZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMinX, 0f, BossWindowMinZ), new Vector3(BossOfficeMinX, 0f, BossWindowMaxZ),
+            0f, BossWindowMinY, officeWallTint, uStart: (BossWindowMinZ - BossOfficeMinZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMinX, 0f, BossWindowMinZ), new Vector3(BossOfficeMinX, 0f, BossWindowMaxZ),
+            BossWindowMaxY, RoomHeight, officeWallTint, uStart: (BossWindowMinZ - BossOfficeMinZ) / 4f);
+        AddWallQuad(vertices, batches,
+            new Vector3(BossOfficeMinX, 0f, BossWindowMaxZ), new Vector3(BossOfficeMinX, 0f, BossOfficeMaxZ),
+            0f, RoomHeight, officeWallTint, uStart: (BossWindowMaxZ - BossOfficeMinZ) / 4f);
+
+        // Warm executive ceiling
+        var ceilingStart = vertices.Count / FloatsPerVertex;
+        var officeCeilingTint = new Vector3(0.98f, 0.94f, 0.88f);
+        for (var gz = 0; gz < gzCount; gz++)
+        for (var gx = 0; gx < gxCount; gx++)
+        {
+            var x0 = BossOfficeMinX + gx * dx;
+            var x1 = x0 + dx;
+            var z0 = BossOfficeMinZ + gz * dz;
+            var z1 = z0 + dz;
+            AddShadedTexturedQuad(vertices,
+                new Vector3(x0, RoomHeight, z0), new Vector2(x0 / 4f, z0 / 4f), officeCeilingTint * 0.92f,
+                new Vector3(x1, RoomHeight, z0), new Vector2(x1 / 4f, z0 / 4f), officeCeilingTint * 0.92f,
+                new Vector3(x1, RoomHeight, z1), new Vector2(x1 / 4f, z1 / 4f), officeCeilingTint * 0.92f,
+                new Vector3(x0, RoomHeight, z1), new Vector2(x0 / 4f, z1 / 4f), officeCeilingTint * 0.92f);
         }
         AddBatch(batches, "ceiling", ceilingStart, vertices.Count / FloatsPerVertex);
     }
