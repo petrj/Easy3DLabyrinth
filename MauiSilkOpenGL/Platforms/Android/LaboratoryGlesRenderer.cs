@@ -13,6 +13,7 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private const int CullFaceCapability = 0x0B44;
 
     private readonly LaboratoryModel _laboratory;
+    private readonly GraphicsQualitySettings _quality;
     private readonly Action<float, string>? _onLoadingProgress;
     private readonly Action? _onSceneReady;
     private readonly object _sceneLock = new();
@@ -69,16 +70,23 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private int _skinColorFactorLocation;
     private int _skinAlphaFactorLocation;
     private int _skinEmissiveFactorLocation;
+    private int _skinRoughnessLocation;
+    private int _skinCameraPosLocation;
+    private int _skinShaderQualityLocation;
     private int _skinTextureLocation;
+    private int _skinNormalTextureLocation;
     private int _skinUseTextureLocation;
+    private int _skinUseNormalMapLocation;
     private int _skinAlphaModeLocation;
 
     public LaboratoryGlesRenderer(
         LaboratoryModel laboratory,
         Action<float, string>? onLoadingProgress = null,
-        Action? onSceneReady = null)
+        Action? onSceneReady = null,
+        GraphicsQuality? graphicsQuality = null)
     {
         _laboratory = laboratory;
+        _quality = GraphicsQualitySettings.For(graphicsQuality ?? GraphicsQualitySettings.DefaultQuality);
         _onLoadingProgress = onLoadingProgress;
         _onSceneReady = onSceneReady;
     }
@@ -128,22 +136,19 @@ attribute vec4 aWeights;
 uniform mat4 uViewProjection;
 uniform mat4 uModel;
 uniform mat4 uBones[28];
-uniform vec3 uColorFactor;
-uniform vec3 uEmissiveFactor;
 varying vec2 vTexCoord;
-varying vec3 vColor;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
 void main() {
     mat4 skin = aWeights.x * uBones[int(aJoints.x + 0.5)]
               + aWeights.y * uBones[int(aJoints.y + 0.5)]
               + aWeights.z * uBones[int(aJoints.z + 0.5)]
               + aWeights.w * uBones[int(aJoints.w + 0.5)];
-    vec4 localPos = skin * vec4(aPosition, 1.0);
-    vec3 worldNormal = normalize((uModel * (skin * vec4(aNormal, 0.0))).xyz);
-    vec3 keyLightDir = vec3(-0.3481553, 0.7957836, 0.4973647);
-    float diffuse = 0.48 + 0.52 * max(0.0, dot(worldNormal, keyLightDir));
-    vColor = clamp(max(uColorFactor * diffuse, uEmissiveFactor), 0.0, 1.0);
+    vec4 worldPos = uModel * (skin * vec4(aPosition, 1.0));
+    vWorldPos = worldPos.xyz;
+    vWorldNormal = normalize((uModel * (skin * vec4(aNormal, 0.0))).xyz);
     vTexCoord = aTexCoord;
-    gl_Position = uViewProjection * (uModel * localPos);
+    gl_Position = uViewProjection * worldPos;
 }", SkinnedFragmentShaderSource, "Laboratory OpenGL ES skinned");
 
         _skinPositionLocation = GLES20.GlGetAttribLocation(_skinProgram, "aPosition");
@@ -159,8 +164,13 @@ void main() {
         _skinColorFactorLocation = GLES20.GlGetUniformLocation(_skinProgram, "uColorFactor");
         _skinAlphaFactorLocation = GLES20.GlGetUniformLocation(_skinProgram, "uAlphaFactor");
         _skinEmissiveFactorLocation = GLES20.GlGetUniformLocation(_skinProgram, "uEmissiveFactor");
+        _skinRoughnessLocation = GLES20.GlGetUniformLocation(_skinProgram, "uRoughness");
+        _skinCameraPosLocation = GLES20.GlGetUniformLocation(_skinProgram, "uCameraPos");
+        _skinShaderQualityLocation = GLES20.GlGetUniformLocation(_skinProgram, "uShaderQuality");
         _skinTextureLocation = GLES20.GlGetUniformLocation(_skinProgram, "uTexture");
+        _skinNormalTextureLocation = GLES20.GlGetUniformLocation(_skinProgram, "uNormalTexture");
         _skinUseTextureLocation = GLES20.GlGetUniformLocation(_skinProgram, "uUseTexture");
+        _skinUseNormalMapLocation = GLES20.GlGetUniformLocation(_skinProgram, "uUseNormalMap");
         _skinAlphaModeLocation = GLES20.GlGetUniformLocation(_skinProgram, "uAlphaMode");
 
         _gpuModels.Clear();
@@ -308,6 +318,9 @@ void main() {
             GLES20.GlUseProgram(_skinProgram);
             GLES20.GlUniformMatrix4fv(_skinViewProjectionLocation, 1, false, _viewProjection, 0);
             GLES20.GlUniform1i(_skinTextureLocation, 0);
+            GLES20.GlUniform1i(_skinNormalTextureLocation, 1);
+            GLES20.GlUniform3f(_skinCameraPosLocation, camera.X, camera.Y, camera.Z);
+            GLES20.GlUniform1i(_skinShaderQualityLocation, _quality.ShaderQuality);
 
             GLES20.GlEnableVertexAttribArray(_skinPositionLocation);
             GLES20.GlEnableVertexAttribArray(_skinNormalLocation);
@@ -455,13 +468,25 @@ void main() {
                 }
 
                 var useTexture = batch.Texture != null;
+                var useNormalMap = _quality.UseNormalMaps && batch.NormalTexture != null && _textures.ContainsKey(batch.NormalTexture);
                 GLES20.GlUniform1i(_skinUseTextureLocation, useTexture ? 1 : 0);
+                GLES20.GlUniform1i(_skinUseNormalMapLocation, useNormalMap ? 1 : 0);
                 GLES20.GlUniform1i(_skinAlphaModeLocation, alphaMode);
                 GLES20.GlUniform3f(_skinColorFactorLocation, batch.ColorFactor.X, batch.ColorFactor.Y, batch.ColorFactor.Z);
                 GLES20.GlUniform1f(_skinAlphaFactorLocation, batch.AlphaFactor);
                 GLES20.GlUniform3f(_skinEmissiveFactorLocation, batch.EmissiveFactor.X, batch.EmissiveFactor.Y, batch.EmissiveFactor.Z);
+                GLES20.GlUniform1f(_skinRoughnessLocation, batch.RoughnessFactor);
                 if (batch.Texture != null)
+                {
+                    GLES20.GlActiveTexture(GLES20.GlTexture0);
                     GLES20.GlBindTexture(GLES20.GlTexture2d, _textures[batch.Texture]);
+                }
+                if (useNormalMap)
+                {
+                    GLES20.GlActiveTexture(GLES20.GlTexture1);
+                    GLES20.GlBindTexture(GLES20.GlTexture2d, _textures[batch.NormalTexture!]);
+                    GLES20.GlActiveTexture(GLES20.GlTexture0);
+                }
                 GLES20.GlDrawElements(GLES20.GlTriangles, batch.IndexCount, GLES20.GlUnsignedShort, batch.FirstIndex * sizeof(ushort));
             }
         }
@@ -548,16 +573,21 @@ void main() {
             var ids = new int[1];
             GLES20.GlGenTextures(1, ids, 0);
             GLES20.GlBindTexture(GLES20.GlTexture2d, ids[0]);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinear);
+            var canMipmap = _quality.UseMipmaps && IsPowerOfTwo(assetTexture.Width) && IsPowerOfTwo(assetTexture.Height);
+            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, canMipmap ? GLES20.GlLinearMipmapLinear : GLES20.GlLinear);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlClampToEdge);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
             GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, assetTexture.Width, assetTexture.Height, 0,
                 GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
+            if (canMipmap)
+                GLES20.GlGenerateMipmap(GLES20.GlTexture2d);
             _textures.Add(assetTexture.Name, ids[0]);
         }
         GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
     }
+
+    private static bool IsPowerOfTwo(int value) => value > 0 && (value & (value - 1)) == 0;
 
     private void UploadRoomTexture(string name, byte[] pixels, int width, int height)
     {
@@ -589,13 +619,40 @@ void main() {
 }";
 
     private const string SkinnedFragmentShaderSource = @"
+#extension GL_OES_standard_derivatives : enable
 precision mediump float;
 uniform sampler2D uTexture;
+uniform sampler2D uNormalTexture;
 uniform bool uUseTexture;
+uniform bool uUseNormalMap;
 uniform int uAlphaMode;
 uniform float uAlphaFactor;
+uniform vec3 uColorFactor;
+uniform vec3 uEmissiveFactor;
+uniform float uRoughness;
+uniform vec3 uCameraPos;
+uniform int uShaderQuality;
 varying vec2 vTexCoord;
-varying vec3 vColor;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+
+#ifdef GL_OES_standard_derivatives
+vec3 perturbNormal(vec3 N, vec3 p, vec2 uv) {
+    vec3 mapN = texture2D(uNormalTexture, uv).xyz * 2.0 - 1.0;
+    vec3 dp1 = dFdx(p);
+    vec3 dp2 = dFdy(p);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+    mat3 TBN = mat3(T * invmax, B * invmax, N);
+    return normalize(TBN * mapN);
+}
+#endif
+
 void main() {
     vec4 texel = uUseTexture ? texture2D(uTexture, vTexCoord) : vec4(1.0);
     float alpha = texel.a * uAlphaFactor;
@@ -603,7 +660,53 @@ void main() {
         discard;
     if (uAlphaMode == 2 && (alpha < 0.02 || alpha >= 0.5))
         discard;
-    gl_FragColor = vec4(vColor * texel.rgb, uAlphaMode == 2 ? alpha : 1.0);
+
+    vec3 N = normalize(vWorldNormal);
+    if (!gl_FrontFacing)
+        N = -N;
+
+    vec3 keyLightDir = vec3(-0.3481553, 0.7957836, 0.4973647);
+    vec3 baseAlbedo = uColorFactor * texel.rgb;
+
+    if (uShaderQuality == 0) {
+        float diffuse = 0.48 + 0.52 * max(0.0, dot(N, keyLightDir));
+        vec3 lit = clamp(max(baseAlbedo * diffuse, uEmissiveFactor), 0.0, 1.0);
+        gl_FragColor = vec4(lit, uAlphaMode == 2 ? alpha : 1.0);
+        return;
+    }
+
+#ifdef GL_OES_standard_derivatives
+    if (uShaderQuality >= 2 && uUseNormalMap) {
+        N = perturbNormal(N, vWorldPos, vTexCoord);
+    }
+#endif
+
+    vec3 V = normalize(uCameraPos - vWorldPos);
+    vec3 fillLightDir = vec3(0.6196, 0.3943, -0.6759);
+    float r = clamp(uRoughness, 0.12, 1.0);
+
+    vec3 albedo = uShaderQuality >= 2 ? pow(max(baseAlbedo, vec3(0.0)), vec3(2.2)) : baseAlbedo;
+    float wrap = uShaderQuality >= 2 ? 0.28 : 0.20;
+    float ndl1 = clamp((dot(N, keyLightDir) + wrap) / (1.0 + wrap), 0.0, 1.0);
+    float ndl2 = max(0.0, dot(N, fillLightDir));
+
+    vec3 hemi = mix(vec3(0.24, 0.26, 0.30), vec3(0.46, 0.48, 0.50), N.y * 0.5 + 0.5);
+    vec3 diffuseLight = hemi + vec3(0.66, 0.65, 0.62) * ndl1 + vec3(0.20, 0.23, 0.27) * ndl2;
+
+    vec3 H1 = normalize(keyLightDir + V);
+    float shininess = mix(96.0, 8.0, r * r);
+    float specStrength = mix(0.48, 0.03, r);
+    float spec = pow(max(0.0, dot(N, H1)), shininess) * specStrength;
+    float rim = pow(1.0 - max(0.0, dot(N, V)), 3.0) * 0.10 * (1.0 - r * 0.6);
+
+    vec3 emissive = uShaderQuality >= 2 ? pow(max(uEmissiveFactor, vec3(0.0)), vec3(2.2)) : uEmissiveFactor;
+    vec3 lit = max(albedo * diffuseLight + vec3(spec + rim), emissive);
+    if (uShaderQuality >= 2)
+        lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));
+    else
+        lit = clamp(lit, 0.0, 1.0);
+
+    gl_FragColor = vec4(lit, uAlphaMode == 2 ? alpha : 1.0);
 }";
 
     private static int CreateProgram(string vertexSource, string fragmentSource, string label)

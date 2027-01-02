@@ -690,8 +690,10 @@ internal static class LaboratoryScene
 
     public static LaboratorySceneData CreateScene(
         Action<float, string>? onProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        GraphicsQuality? graphicsQuality = null)
     {
+        var quality = GraphicsQualitySettings.For(graphicsQuality ?? GraphicsQualitySettings.DefaultQuality);
         cancellationToken.ThrowIfCancellationRequested();
         onProgress?.Invoke(0.02f, "Building laboratory rooms...");
 
@@ -707,7 +709,8 @@ internal static class LaboratoryScene
                 var frac = total > 0 ? (float)done / total : 1f;
                 onProgress?.Invoke(0.06f + frac * 0.28f, $"Loading equipment ({Math.Min(done + 1, total)}/{total})...");
             },
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            quality: quality);
 
         onProgress?.Invoke(0.35f, "Loading weapons...");
         var weaponModels = LaboratoryWeapon.LoadAllSkinned(
@@ -716,7 +719,8 @@ internal static class LaboratoryScene
                 var frac = total > 0 ? (float)done / total : 1f;
                 onProgress?.Invoke(0.35f + frac * 0.07f, $"Loading weapons ({Math.Min(done + 1, total)}/{total})...");
             },
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            quality: quality);
 
         onProgress?.Invoke(0.42f, "Loading characters...");
         var characterModels = LaboratoryCharacterModel.LoadAllSkinned(
@@ -736,7 +740,8 @@ internal static class LaboratoryScene
                 var frac = total > 0 ? (float)done / total : 1f;
                 onProgress?.Invoke(0.42f + frac * 0.40f, $"Loading characters ({Math.Min(done + 1, total)}/{total})...");
             },
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            quality: quality);
 
         cancellationToken.ThrowIfCancellationRequested();
         onProgress?.Invoke(0.83f, "Generating room textures...");
@@ -746,7 +751,7 @@ internal static class LaboratoryScene
         {
             cancellationToken.ThrowIfCancellationRequested();
             var name = roomTextureNames[i];
-            var pixels = CreateTexture(name, 512, out var texWidth, out var texHeight);
+            var pixels = CreateTexture(name, quality.RoomTextureSize, out var texWidth, out var texHeight);
             roomTextures[i] = new LaboratoryCharacterTexture(name, texWidth, texHeight, pixels);
             onProgress?.Invoke(0.83f + ((i + 1f) / roomTextureNames.Length) * 0.07f, "Generating room textures...");
         }

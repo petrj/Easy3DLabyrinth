@@ -23,6 +23,7 @@ public partial class MainPage : ContentPage
         FlowDirection = LocalizationManager.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
+        ConfigureGraphicsQualityPicker();
         ConfigureLanguagePicker();
 #if ANDROID
         TouchControlModeOptions.IsVisible = true;
@@ -65,6 +66,7 @@ public partial class MainPage : ContentPage
             OnScreenButtonsRadio,
             MultiTouchControlsRadio,
             StartFromBeginningCheckBox,
+            GraphicsQualityPicker,
             LanguagePicker,
             WebsiteLinkButton,
             SpaceDemoBtn,
@@ -95,6 +97,34 @@ public partial class MainPage : ContentPage
         }
 #endif
     }
+
+    private void ConfigureGraphicsQualityPicker()
+    {
+        GraphicsQualityPicker.ItemsSource = GraphicsQualitySettings.Options.ToList();
+        GraphicsQualityPicker.ItemDisplayBinding = new Binding(nameof(GraphicsQualityOption.DisplayName));
+
+        var saved = Preferences.Get(GraphicsQualitySettings.PreferenceKey, (int)GraphicsQualitySettings.DefaultQuality);
+        var quality = Enum.IsDefined(typeof(GraphicsQuality), saved)
+            ? (GraphicsQuality)saved
+            : GraphicsQualitySettings.DefaultQuality;
+        var selected = GraphicsQualitySettings.Options.ToList().FindIndex(option => option.Quality == quality);
+        GraphicsQualityPicker.SelectedIndex = Math.Max(selected, 0);
+    }
+
+    private void OnGraphicsQualityChanged(object? sender, EventArgs e)
+    {
+        if (sender is not Picker picker ||
+            picker.SelectedIndex < 0 ||
+            picker.SelectedItem is not GraphicsQualityOption option)
+            return;
+
+        Preferences.Set(GraphicsQualitySettings.PreferenceKey, (int)option.Quality);
+    }
+
+    private GraphicsQuality GetSelectedGraphicsQuality() =>
+        GraphicsQualityPicker.SelectedItem is GraphicsQualityOption option
+            ? option.Quality
+            : GraphicsQualitySettings.DefaultQuality;
 
     private void ConfigureLanguagePicker()
     {
@@ -191,11 +221,13 @@ public partial class MainPage : ContentPage
                 : TouchControlMode.Buttons;
         intent.PutExtra("touchControlMode", (int)touchControlMode);
         intent.PutExtra("startLevel", startingLevel);
+        intent.PutExtra("graphicsQuality", (int)GetSelectedGraphicsQuality());
         currentActivity.StartActivity(intent);
 #else
         if (mode == GameSceneMode.Labyrinth)
             GameProgressStore.SaveLevel(startingLevel);
 
+        _glWindow.GraphicsQuality = GetSelectedGraphicsQuality();
         _glWindow.SetSceneMode(mode);
         _glWindow.ShowOnScreenControls = ShowOnScreenControlsCheckBox.IsChecked;
         if (mode == GameSceneMode.Labyrinth)

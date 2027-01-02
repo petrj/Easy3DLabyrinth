@@ -30,6 +30,7 @@ public class OpenGlActivity : AndroidActivity
     private readonly LaboratoryModel _laboratory = new();
     private readonly LabyrinthSoundPlayer _soundPlayer = new();
     private GameSceneMode _sceneMode;
+    private GraphicsQuality _graphicsQuality = GraphicsQualitySettings.DefaultQuality;
     private GLSurfaceView? _glSurfaceView;
     private LinearLayout? _headerLayout;
     private TextView? _objectiveLabel;
@@ -97,6 +98,10 @@ public class OpenGlActivity : AndroidActivity
         _soundPlayer.PlaybackFinished += _game.NotifySoundPlaybackFinished;
         var requestedMode = Intent?.GetIntExtra("sceneMode", (int)GameSceneMode.Labyrinth) ?? (int)GameSceneMode.Labyrinth;
         _sceneMode = Enum.IsDefined(typeof(GameSceneMode), requestedMode) ? (GameSceneMode)requestedMode : GameSceneMode.Labyrinth;
+        var requestedQuality = Intent?.GetIntExtra("graphicsQuality", (int)GraphicsQualitySettings.DefaultQuality) ?? (int)GraphicsQualitySettings.DefaultQuality;
+        _graphicsQuality = Enum.IsDefined(typeof(GraphicsQuality), requestedQuality)
+            ? (GraphicsQuality)requestedQuality
+            : GraphicsQualitySettings.DefaultQuality;
         _game.LevelCompleted += OnLevelCompleted;
         if (_sceneMode == GameSceneMode.Labyrinth)
         {
@@ -114,7 +119,8 @@ public class OpenGlActivity : AndroidActivity
             _laboratoryRenderer = new LaboratoryGlesRenderer(
                 _laboratory,
                 ReportLaboratoryLoadingProgress,
-                OnLaboratorySceneReady);
+                OnLaboratorySceneReady,
+                _graphicsQuality);
             _glSurfaceView.SetRenderer(_laboratoryRenderer);
         }
         else
@@ -1163,11 +1169,12 @@ public class OpenGlActivity : AndroidActivity
         _laboratoryLoadCts = new CancellationTokenSource();
         var token = _laboratoryLoadCts.Token;
 
+        var quality = _graphicsQuality;
         _ = System.Threading.Tasks.Task.Run(() =>
         {
             try
             {
-                var scene = LaboratoryScene.CreateScene(ReportLaboratoryLoadingProgress, token);
+                var scene = LaboratoryScene.CreateScene(ReportLaboratoryLoadingProgress, token, quality);
                 if (!token.IsCancellationRequested)
                     _laboratoryRenderer?.SetScene(scene);
             }

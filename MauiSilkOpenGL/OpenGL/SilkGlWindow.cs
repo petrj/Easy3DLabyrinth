@@ -39,11 +39,13 @@ public class SilkGlWindow : IDisposable
     private float _previousMouseY;
     private volatile bool _showOnScreenControls = true;
     private GameSceneMode? _activeSceneMode;
+    private GraphicsQuality? _activeGraphicsQuality;
     private Thread? _renderThread;
     public LabyrinthGame Game { get; } = new();
     public SpaceDemoModel Space { get; } = new();
     public LaboratoryModel Laboratory { get; } = new();
     public GameSceneMode SceneMode { get; private set; } = GameSceneMode.Labyrinth;
+    public GraphicsQuality GraphicsQuality { get; set; } = GraphicsQualitySettings.DefaultQuality;
     public bool ShowOnScreenControls
     {
         get => _showOnScreenControls;
@@ -434,7 +436,7 @@ public class SilkGlWindow : IDisposable
 
     private void EnsureSceneRenderer()
     {
-        if (_gl == null || _activeSceneMode == SceneMode)
+        if (_gl == null || (_activeSceneMode == SceneMode && (SceneMode != GameSceneMode.Laboratory || _activeGraphicsQuality == GraphicsQuality)))
             return;
 
         _labyrinthRenderer?.Dispose();
@@ -446,10 +448,11 @@ public class SilkGlWindow : IDisposable
         if (SceneMode == GameSceneMode.SpaceDemo)
             _spaceRenderer = new SpaceDemoGlRenderer(_gl, Space);
         else if (SceneMode == GameSceneMode.Laboratory)
-            _laboratoryRenderer = new LaboratoryGlRenderer(_gl, Laboratory);
+            _laboratoryRenderer = new LaboratoryGlRenderer(_gl, Laboratory, GraphicsQuality);
         else
             _labyrinthRenderer = new LabyrinthGlRenderer(_gl, Game);
         _activeSceneMode = SceneMode;
+        _activeGraphicsQuality = GraphicsQuality;
     }
 
     private void OnKeyUp(IKeyboard keyboard, Key key, int keyCode)
@@ -1041,6 +1044,7 @@ public class SilkGlWindow : IDisposable
             _activeOverlayButton = OverlayControlButton.None;
             _isPointerDown = false;
             _activeSceneMode = null;
+            _activeGraphicsQuality = null;
 
             _gl?.UseProgram(0);
         }

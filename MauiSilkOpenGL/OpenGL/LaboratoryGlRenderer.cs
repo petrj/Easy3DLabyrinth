@@ -9,6 +9,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
 {
     private readonly GL _gl;
     private readonly LaboratoryModel _laboratory;
+    private readonly GraphicsQualitySettings _quality;
     private readonly uint _roomVao;
     private readonly uint _roomVbo;
     private readonly uint _roomProgram;
@@ -26,8 +27,13 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
     private readonly int _skinColorFactorLocation;
     private readonly int _skinAlphaFactorLocation;
     private readonly int _skinEmissiveFactorLocation;
+    private readonly int _skinRoughnessLocation;
+    private readonly int _skinCameraPosLocation;
+    private readonly int _skinShaderQualityLocation;
     private readonly int _skinTextureLocation;
+    private readonly int _skinNormalTextureLocation;
     private readonly int _skinUseTextureLocation;
+    private readonly int _skinUseNormalMapLocation;
     private readonly int _skinAlphaModeLocation;
 
     private readonly Dictionary<string, uint> _textures = new(StringComparer.Ordinal);
@@ -62,10 +68,11 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             return (_loadingProgress, _loadingStatus);
     }
 
-    public LaboratoryGlRenderer(GL gl, LaboratoryModel laboratory)
+    public LaboratoryGlRenderer(GL gl, LaboratoryModel laboratory, GraphicsQuality? graphicsQuality = null)
     {
         _gl = gl;
         _laboratory = laboratory;
+        _quality = GraphicsQualitySettings.For(graphicsQuality ?? GraphicsQualitySettings.DefaultQuality);
 
         _roomProgram = CreateRoomProgram();
         _roomViewLocation = _gl.GetUniformLocation(_roomProgram, "uView");
@@ -84,8 +91,13 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _skinColorFactorLocation = _gl.GetUniformLocation(_skinProgram, "uColorFactor");
         _skinAlphaFactorLocation = _gl.GetUniformLocation(_skinProgram, "uAlphaFactor");
         _skinEmissiveFactorLocation = _gl.GetUniformLocation(_skinProgram, "uEmissiveFactor");
+        _skinRoughnessLocation = _gl.GetUniformLocation(_skinProgram, "uRoughness");
+        _skinCameraPosLocation = _gl.GetUniformLocation(_skinProgram, "uCameraPos");
+        _skinShaderQualityLocation = _gl.GetUniformLocation(_skinProgram, "uShaderQuality");
         _skinTextureLocation = _gl.GetUniformLocation(_skinProgram, "uTexture");
+        _skinNormalTextureLocation = _gl.GetUniformLocation(_skinProgram, "uNormalTexture");
         _skinUseTextureLocation = _gl.GetUniformLocation(_skinProgram, "uUseTexture");
+        _skinUseNormalMapLocation = _gl.GetUniformLocation(_skinProgram, "uUseNormalMap");
         _skinAlphaModeLocation = _gl.GetUniformLocation(_skinProgram, "uAlphaMode");
 
         _roomVao = _gl.GenVertexArray();
@@ -103,6 +115,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, 0);
 
         var token = _loadCts.Token;
+        var qualityMode = _quality.Quality;
         _ = Task.Run(() =>
         {
             try
@@ -114,7 +127,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
                         _loadingProgress = progress;
                         _loadingStatus = status;
                     }
-                }, token);
+                }, token, qualityMode);
 
                 lock (_loadLock)
                 {
@@ -244,6 +257,9 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             _gl.UniformMatrix4(_skinViewLocation, 1, false, (float*)&view);
             _gl.UniformMatrix4(_skinProjectionLocation, 1, false, (float*)&projection);
             _gl.Uniform1(_skinTextureLocation, 0);
+            _gl.Uniform1(_skinNormalTextureLocation, 1);
+            _gl.Uniform3(_skinCameraPosLocation, camera.X, camera.Y, camera.Z);
+            _gl.Uniform1(_skinShaderQualityLocation, _quality.ShaderQuality);
 
             DrawPropsPass(transparent: false);
             DrawOfficeDoorPass(snapshot);
@@ -369,13 +385,25 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
                 }
 
                 var useTexture = batch.Texture != null;
+                var useNormalMap = _quality.UseNormalMaps && batch.NormalTexture != null && _textures.ContainsKey(batch.NormalTexture);
                 _gl.Uniform1(_skinUseTextureLocation, useTexture ? 1 : 0);
+                _gl.Uniform1(_skinUseNormalMapLocation, useNormalMap ? 1 : 0);
                 _gl.Uniform1(_skinAlphaModeLocation, alphaMode);
                 _gl.Uniform3(_skinColorFactorLocation, batch.ColorFactor.X, batch.ColorFactor.Y, batch.ColorFactor.Z);
                 _gl.Uniform1(_skinAlphaFactorLocation, batch.AlphaFactor);
                 _gl.Uniform3(_skinEmissiveFactorLocation, batch.EmissiveFactor.X, batch.EmissiveFactor.Y, batch.EmissiveFactor.Z);
+                _gl.Uniform1(_skinRoughnessLocation, batch.RoughnessFactor);
                 if (batch.Texture != null)
+                {
+                    _gl.ActiveTexture(TextureUnit.Texture0);
                     _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.Texture]);
+                }
+                if (useNormalMap)
+                {
+                    _gl.ActiveTexture(TextureUnit.Texture1);
+                    _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.NormalTexture!]);
+                    _gl.ActiveTexture(TextureUnit.Texture0);
+                }
                 _gl.DrawElements(PrimitiveType.Triangles, (uint)batch.IndexCount, DrawElementsType.UnsignedShort, (void*)(batch.FirstIndex * sizeof(ushort)));
             }
         }
@@ -461,12 +489,14 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         {
             var texture = _gl.GenTexture();
             _gl.BindTexture(TextureTarget.Texture2D, texture);
-            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)(_quality.UseMipmaps ? TextureMinFilter.LinearMipmapLinear : TextureMinFilter.Linear));
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
             fixed (byte* data = assetTexture.Pixels)
                 _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)assetTexture.Width, (uint)assetTexture.Height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
+            if (_quality.UseMipmaps)
+                _gl.GenerateMipmap(TextureTarget.Texture2D);
             _textures.Add(assetTexture.Name, texture);
         }
         _gl.BindTexture(TextureTarget.Texture2D, 0);
@@ -517,22 +547,19 @@ uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat4 uModel;
 uniform mat4 uBones[28];
-uniform vec3 uColorFactor;
-uniform vec3 uEmissiveFactor;
 out vec2 vTexCoord;
-out vec3 vColor;
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
 void main() {
     mat4 skin = aWeights.x * uBones[int(aJoints.x + 0.5)]
               + aWeights.y * uBones[int(aJoints.y + 0.5)]
               + aWeights.z * uBones[int(aJoints.z + 0.5)]
               + aWeights.w * uBones[int(aJoints.w + 0.5)];
-    vec4 localPos = skin * vec4(aPosition, 1.0);
-    vec3 worldNormal = normalize((uModel * (skin * vec4(aNormal, 0.0))).xyz);
-    const vec3 keyLightDir = vec3(-0.3481553, 0.7957836, 0.4973647);
-    float diffuse = 0.48 + 0.52 * max(0.0, dot(worldNormal, keyLightDir));
-    vColor = clamp(max(uColorFactor * diffuse, uEmissiveFactor), 0.0, 1.0);
+    vec4 worldPos = uModel * (skin * vec4(aPosition, 1.0));
+    vWorldPos = worldPos.xyz;
+    vWorldNormal = normalize((uModel * (skin * vec4(aNormal, 0.0))).xyz);
     vTexCoord = aTexCoord;
-    gl_Position = uProjection * uView * uModel * localPos;
+    gl_Position = uProjection * uView * worldPos;
 }";
         var fragmentSource = CreateSkinnedFragmentShaderSource();
         return LinkProgram(vertexSource, fragmentSource, "Laboratory skinned");
@@ -552,12 +579,36 @@ void main() {
 
     private static string CreateSkinnedFragmentShaderSource() => "#version 330 core\n" + @"
 uniform sampler2D uTexture;
+uniform sampler2D uNormalTexture;
 uniform bool uUseTexture;
+uniform bool uUseNormalMap;
 uniform int uAlphaMode;
 uniform float uAlphaFactor;
+uniform vec3 uColorFactor;
+uniform vec3 uEmissiveFactor;
+uniform float uRoughness;
+uniform vec3 uCameraPos;
+uniform int uShaderQuality;
 in vec2 vTexCoord;
-in vec3 vColor;
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
 out vec4 FragColor;
+
+vec3 perturbNormal(vec3 N, vec3 p, vec2 uv) {
+    vec3 mapN = texture(uNormalTexture, uv).xyz * 2.0 - 1.0;
+    vec3 dp1 = dFdx(p);
+    vec3 dp2 = dFdy(p);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+    mat3 TBN = mat3(T * invmax, B * invmax, N);
+    return normalize(TBN * mapN);
+}
+
 void main() {
     vec4 texel = uUseTexture ? texture(uTexture, vTexCoord) : vec4(1.0);
     float alpha = texel.a * uAlphaFactor;
@@ -565,7 +616,51 @@ void main() {
         discard;
     if (uAlphaMode == 2 && (alpha < 0.02 || alpha >= 0.5))
         discard;
-    FragColor = vec4(vColor * texel.rgb, uAlphaMode == 2 ? alpha : 1.0);
+
+    vec3 N = normalize(vWorldNormal);
+    if (!gl_FrontFacing)
+        N = -N;
+
+    const vec3 keyLightDir = vec3(-0.3481553, 0.7957836, 0.4973647);
+    vec3 baseAlbedo = uColorFactor * texel.rgb;
+
+    if (uShaderQuality == 0) {
+        float diffuse = 0.48 + 0.52 * max(0.0, dot(N, keyLightDir));
+        vec3 lit = clamp(max(baseAlbedo * diffuse, uEmissiveFactor), 0.0, 1.0);
+        FragColor = vec4(lit, uAlphaMode == 2 ? alpha : 1.0);
+        return;
+    }
+
+    if (uShaderQuality >= 2 && uUseNormalMap) {
+        N = perturbNormal(N, vWorldPos, vTexCoord);
+    }
+
+    vec3 V = normalize(uCameraPos - vWorldPos);
+    const vec3 fillLightDir = vec3(0.6196, 0.3943, -0.6759);
+    float r = clamp(uRoughness, 0.12, 1.0);
+
+    vec3 albedo = uShaderQuality >= 2 ? pow(max(baseAlbedo, vec3(0.0)), vec3(2.2)) : baseAlbedo;
+    float wrap = uShaderQuality >= 2 ? 0.28 : 0.20;
+    float ndl1 = clamp((dot(N, keyLightDir) + wrap) / (1.0 + wrap), 0.0, 1.0);
+    float ndl2 = max(0.0, dot(N, fillLightDir));
+
+    vec3 hemi = mix(vec3(0.24, 0.26, 0.30), vec3(0.46, 0.48, 0.50), N.y * 0.5 + 0.5);
+    vec3 diffuseLight = hemi + vec3(0.66, 0.65, 0.62) * ndl1 + vec3(0.20, 0.23, 0.27) * ndl2;
+
+    vec3 H1 = normalize(keyLightDir + V);
+    float shininess = mix(96.0, 8.0, r * r);
+    float specStrength = mix(0.48, 0.03, r);
+    float spec = pow(max(0.0, dot(N, H1)), shininess) * specStrength;
+    float rim = pow(1.0 - max(0.0, dot(N, V)), 3.0) * 0.10 * (1.0 - r * 0.6);
+
+    vec3 emissive = uShaderQuality >= 2 ? pow(max(uEmissiveFactor, vec3(0.0)), vec3(2.2)) : uEmissiveFactor;
+    vec3 lit = max(albedo * diffuseLight + vec3(spec + rim), emissive);
+    if (uShaderQuality >= 2)
+        lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));
+    else
+        lit = clamp(lit, 0.0, 1.0);
+
+    FragColor = vec4(lit, uAlphaMode == 2 ? alpha : 1.0);
 }";
 
     private uint LinkProgram(string vertexSource, string fragmentSource, string label)

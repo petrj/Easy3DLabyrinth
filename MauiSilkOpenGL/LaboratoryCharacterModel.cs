@@ -13,7 +13,9 @@ internal sealed record LaboratoryCharacterPrimitive(
     Vector3[] Positions,
     Vector3[] Normals,
     Vector2[] TextureCoordinates,
-    uint[] Indices);
+    uint[] Indices,
+    string? NormalTexture = null,
+    float RoughnessFactor = 0.72f);
 
 internal sealed record LaboratoryCharacterTexture(
     string Name,
@@ -42,7 +44,9 @@ internal readonly record struct LaboratorySkinnedBatch(
     float AlphaFactor,
     Vector3 EmissiveFactor,
     int FirstIndex,
-    int IndexCount);
+    int IndexCount,
+    string? NormalTexture = null,
+    float RoughnessFactor = 0.72f);
 
 internal sealed record LaboratorySkinnedChunk(
     float[] Vertices,
@@ -63,7 +67,6 @@ internal static class LaboratoryCharacterModel
     internal const int SkinnedFloatsPerVertex = 16;
     private const string CharactersDirectory = "Characters";
     private const string AssetPath = "Characters/lab_human_female.glb";
-    private const int MaximumTextureSize = 512;
     private static readonly Vector3 KeyLightDirection = Vector3.Normalize(new Vector3(-0.35f, 0.8f, 0.5f));
 
     public static string[] DiscoverAssetPaths() => DiscoverGlbAssetPaths(CharactersDirectory);
@@ -142,8 +145,10 @@ internal static class LaboratoryCharacterModel
         Func<string, IReadOnlyDictionary<string, Quaternion>?>? staticBoneRotationsForAsset = null,
         Func<string, bool>? keepTypingFingersForAsset = null,
         Action<int, int, string>? onProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        GraphicsQualitySettings? quality = null)
     {
+        var q = quality ?? GraphicsQualitySettings.For(GraphicsQualitySettings.DefaultQuality);
         var assetPaths = DiscoverAssetPaths();
         var models = new LaboratorySkinnedModel[assetPaths.Length];
         for (var index = 0; index < assetPaths.Length; index++)
@@ -157,7 +162,8 @@ internal static class LaboratoryCharacterModel
                 $"character_{index}",
                 targetHeight,
                 staticBoneRotationsForAsset?.Invoke(assetPath),
-                keepTypingFingersForAsset?.Invoke(assetPath) ?? false);
+                keepTypingFingersForAsset?.Invoke(assetPath) ?? false,
+                q);
             onProgress?.Invoke(index + 1, assetPaths.Length, name);
         }
         return models;
@@ -168,12 +174,13 @@ internal static class LaboratoryCharacterModel
         string texturePrefix = "character",
         float targetHeight = 1.75f,
         IReadOnlyDictionary<string, Quaternion>? staticBoneRotations = null,
-        bool keepTypingFingers = false)
+        bool keepTypingFingers = false,
+        GraphicsQualitySettings? quality = null)
     {
         using var assetStream = FileSystem.OpenAppPackageFileAsync(assetPath).GetAwaiter().GetResult();
         try
         {
-            return LoadSkinnedCharacter(assetStream, assetPath, texturePrefix, targetHeight, staticBoneRotations, keepTypingFingers);
+            return LoadSkinnedCharacter(assetStream, assetPath, texturePrefix, targetHeight, staticBoneRotations, keepTypingFingers, quality);
         }
         catch (InvalidDataException ex)
         {
@@ -186,9 +193,10 @@ internal static class LaboratoryCharacterModel
         string texturePrefix,
         float fallbackExtent = 0.45f,
         float minRealisticExtent = 0.08f,
-        float maxRealisticExtent = 1.60f)
+        float maxRealisticExtent = 1.60f,
+        GraphicsQualitySettings? quality = null)
     {
-        var prop = LoadProp(assetPath, texturePrefix, fallbackExtent, minRealisticExtent, maxRealisticExtent);
+        var prop = LoadProp(assetPath, texturePrefix, fallbackExtent, minRealisticExtent, maxRealisticExtent, quality);
         var chunks = BuildStaticChunks(prop.Primitives);
         var rootBone = new LaboratoryBoneNode("Root", -1, Matrix4x4.Identity, Matrix4x4.Identity, Matrix4x4.Identity);
         return new LaboratorySkinnedModel(assetPath, chunks, prop.Textures, [rootBone], -1, null);
@@ -199,12 +207,13 @@ internal static class LaboratoryCharacterModel
         string texturePrefix,
         float fallbackExtent = 0.45f,
         float minRealisticExtent = 0.08f,
-        float maxRealisticExtent = 1.60f)
+        float maxRealisticExtent = 1.60f,
+        GraphicsQualitySettings? quality = null)
     {
         using var assetStream = FileSystem.OpenAppPackageFileAsync(assetPath).GetAwaiter().GetResult();
         try
         {
-            return LoadProp(assetStream, texturePrefix, fallbackExtent, minRealisticExtent, maxRealisticExtent) with { AssetPath = assetPath };
+            return LoadProp(assetStream, texturePrefix, fallbackExtent, minRealisticExtent, maxRealisticExtent, quality) with { AssetPath = assetPath };
         }
         catch (InvalidDataException ex)
         {
@@ -238,8 +247,9 @@ internal static class LaboratoryCharacterModel
         string texturePrefix = "prop",
         float fallbackExtent = 0.45f,
         float minRealisticExtent = 0.08f,
-        float maxRealisticExtent = 1.60f) =>
-        LoadCore(assetStream, texturePrefix, normalizeCharacterHeight: false, targetSize: fallbackExtent, minRealisticExtent, maxRealisticExtent, boneRotations: null);
+        float maxRealisticExtent = 1.60f,
+        GraphicsQualitySettings? quality = null) =>
+        LoadCore(assetStream, texturePrefix, normalizeCharacterHeight: false, targetSize: fallbackExtent, minRealisticExtent, maxRealisticExtent, boneRotations: null, quality);
 
     internal static LaboratorySkinnedModel LoadSkinnedCharacter(
         Stream assetStream,
@@ -247,8 +257,10 @@ internal static class LaboratoryCharacterModel
         string texturePrefix,
         float targetHeight = 1.75f,
         IReadOnlyDictionary<string, Quaternion>? staticBoneRotations = null,
-        bool keepTypingFingers = false)
+        bool keepTypingFingers = false,
+        GraphicsQualitySettings? quality = null)
     {
+        var q = quality ?? GraphicsQualitySettings.For(GraphicsQualitySettings.DefaultQuality);
         using var memory = new MemoryStream();
         assetStream.CopyTo(memory);
         var data = memory.ToArray();
@@ -259,8 +271,8 @@ internal static class LaboratoryCharacterModel
             var binary = data.AsMemory(binaryOffset, binaryLength);
             var views = root.GetProperty("bufferViews").EnumerateArray().ToArray();
             var accessors = root.GetProperty("accessors").EnumerateArray().ToArray();
-            var materials = ReadMaterials(root, texturePrefix);
-            var textures = ReadTextures(root, views, binary, texturePrefix);
+            var materials = ReadMaterials(root, texturePrefix, q.UseNormalMaps);
+            var textures = ReadTextures(root, views, binary, texturePrefix, q.MaxCharacterTextureSize, q.UseAreaDownsample, q.UseNormalMaps);
             var transparentTextures = textures
                 .Where(t => t.HasTransparency)
                 .Select(t => t.Name)
@@ -366,7 +378,9 @@ internal static class LaboratoryCharacterModel
                         texCoords,
                         remappedJoints,
                         remappedWeights,
-                        indices));
+                        indices,
+                        material.NormalTexture,
+                        material.RoughnessFactor));
                 }
             }
 
@@ -422,8 +436,11 @@ internal static class LaboratoryCharacterModel
         float targetSize,
         float minRealisticExtent,
         float maxRealisticExtent,
-        IReadOnlyDictionary<string, Quaternion>? boneRotations)
+        IReadOnlyDictionary<string, Quaternion>? boneRotations,
+        GraphicsQualitySettings? quality = null)
     {
+        var q = quality ?? GraphicsQualitySettings.For(GraphicsQualitySettings.DefaultQuality);
+        var maxTex = normalizeCharacterHeight ? q.MaxCharacterTextureSize : q.MaxPropTextureSize;
         using var memory = new MemoryStream();
         assetStream.CopyTo(memory);
         var data = memory.ToArray();
@@ -434,8 +451,8 @@ internal static class LaboratoryCharacterModel
             var binary = data.AsMemory(binaryOffset, binaryLength);
             var views = root.GetProperty("bufferViews").EnumerateArray().ToArray();
             var accessors = root.GetProperty("accessors").EnumerateArray().ToArray();
-            var materials = ReadMaterials(root, texturePrefix);
-            var textures = ReadTextures(root, views, binary, texturePrefix);
+            var materials = ReadMaterials(root, texturePrefix, q.UseNormalMaps);
+            var textures = ReadTextures(root, views, binary, texturePrefix, maxTex, q.UseAreaDownsample, q.UseNormalMaps);
             var transparentTextures = textures
                 .Where(t => t.HasTransparency)
                 .Select(t => t.Name)
@@ -503,7 +520,8 @@ internal static class LaboratoryCharacterModel
                     }
                     var effectiveTransparent = IsEffectivelyTransparent(material, transparentTextures);
                     primitives.Add(new LaboratoryCharacterPrimitive(material.Texture, effectiveTransparent,
-                        material.ColorFactor, material.EmissiveFactor, positions, normals, texCoords, indices));
+                        material.ColorFactor, material.EmissiveFactor, positions, normals, texCoords, indices,
+                        material.NormalTexture, material.RoughnessFactor));
                 }
             }
 
@@ -599,7 +617,7 @@ internal static class LaboratoryCharacterModel
         return (document, binaryOffset, binaryLength);
     }
 
-    private static Material[] ReadMaterials(JsonElement root, string texturePrefix)
+    private static Material[] ReadMaterials(JsonElement root, string texturePrefix, bool loadNormalMaps)
     {
         if (!root.TryGetProperty("materials", out var materialsElement))
             return [Material.Default];
@@ -609,10 +627,14 @@ internal static class LaboratoryCharacterModel
         {
             var factor = Vector4.One;
             string? textureName = null;
+            string? normalTextureName = null;
+            var roughness = 0.72f;
             if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
             {
                 if (pbr.TryGetProperty("baseColorFactor", out var factorElement))
                     factor = ReadVector4(factorElement);
+                if (pbr.TryGetProperty("roughnessFactor", out var roughnessElement))
+                    roughness = Math.Clamp(roughnessElement.GetSingle(), 0.08f, 1.0f);
                 if (pbr.TryGetProperty("baseColorTexture", out var textureElement))
                 {
                     var textureIndex = textureElement.GetProperty("index").GetInt32();
@@ -620,26 +642,46 @@ internal static class LaboratoryCharacterModel
                     textureName = $"{texturePrefix}:{imageIndex}";
                 }
             }
+            if (loadNormalMaps && material.TryGetProperty("normalTexture", out var normalElement))
+            {
+                var textureIndex = normalElement.GetProperty("index").GetInt32();
+                var imageIndex = textures[textureIndex].GetProperty("source").GetInt32();
+                normalTextureName = $"{texturePrefix}:{imageIndex}";
+            }
             var emissive = material.TryGetProperty("emissiveFactor", out var emissiveElement)
                 ? ReadVector3(emissiveElement)
                 : Vector3.Zero;
             var transparent = material.TryGetProperty("alphaMode", out var alphaMode) && alphaMode.GetString() == "BLEND";
-            return new Material(textureName, factor, emissive, transparent);
+            return new Material(textureName, normalTextureName, factor, roughness, emissive, transparent);
         }).ToArray();
     }
 
-    private static LaboratoryCharacterTexture[] ReadTextures(JsonElement root, JsonElement[] views, ReadOnlyMemory<byte> binary, string texturePrefix)
+    private static LaboratoryCharacterTexture[] ReadTextures(
+        JsonElement root,
+        JsonElement[] views,
+        ReadOnlyMemory<byte> binary,
+        string texturePrefix,
+        int maxTextureSize,
+        bool useAreaDownsample,
+        bool loadNormalMaps)
     {
         if (!root.TryGetProperty("images", out var imagesElement))
             return [];
         var usedImages = new HashSet<int>();
+        var texturesArray = root.TryGetProperty("textures", out var texturesElement) ? texturesElement.EnumerateArray().ToArray() : [];
         foreach (var material in root.TryGetProperty("materials", out var materials) ? materials.EnumerateArray() : [])
         {
-            if (!material.TryGetProperty("pbrMetallicRoughness", out var pbr) ||
-                !pbr.TryGetProperty("baseColorTexture", out var baseColorTexture))
-                continue;
-            var textureIndex = baseColorTexture.GetProperty("index").GetInt32();
-            usedImages.Add(root.GetProperty("textures")[textureIndex].GetProperty("source").GetInt32());
+            if (material.TryGetProperty("pbrMetallicRoughness", out var pbr) &&
+                pbr.TryGetProperty("baseColorTexture", out var baseColorTexture))
+            {
+                var textureIndex = baseColorTexture.GetProperty("index").GetInt32();
+                usedImages.Add(texturesArray[textureIndex].GetProperty("source").GetInt32());
+            }
+            if (loadNormalMaps && material.TryGetProperty("normalTexture", out var normalTexture))
+            {
+                var textureIndex = normalTexture.GetProperty("index").GetInt32();
+                usedImages.Add(texturesArray[textureIndex].GetProperty("source").GetInt32());
+            }
         }
 
         var result = new List<LaboratoryCharacterTexture>();
@@ -655,29 +697,92 @@ internal static class LaboratoryCharacterModel
             var encoded = binary.Slice(offset, length).ToArray();
             using var stream = new MemoryStream(encoded, writable: false);
             var decoded = ImageResult.FromStream(stream, ColorComponents.RedGreenBlueAlpha);
-            result.Add(Resize($"{texturePrefix}:{imageIndex}", decoded));
+            result.Add(Resize($"{texturePrefix}:{imageIndex}", decoded, maxTextureSize, useAreaDownsample));
         }
         return result.ToArray();
     }
 
-    private static LaboratoryCharacterTexture Resize(string textureName, ImageResult image)
+    private static LaboratoryCharacterTexture Resize(string textureName, ImageResult image, int maxTextureSize, bool useAreaDownsample)
     {
-        var scale = Math.Max(1f, Math.Max(image.Width, image.Height) / (float)MaximumTextureSize);
-        var width = Math.Max(1, (int)MathF.Ceiling(image.Width / scale));
-        var height = Math.Max(1, (int)MathF.Ceiling(image.Height / scale));
+        var maxDim = Math.Max(image.Width, image.Height);
+        if (maxDim <= maxTextureSize)
+        {
+            var exactPixels = new byte[image.Width * image.Height * 4];
+            Buffer.BlockCopy(image.Data, 0, exactPixels, 0, exactPixels.Length);
+            var hasAlpha = false;
+            for (var i = 3; i < exactPixels.Length; i += 4)
+            {
+                if (exactPixels[i] < 250)
+                {
+                    hasAlpha = true;
+                    break;
+                }
+            }
+            return new LaboratoryCharacterTexture(textureName, image.Width, image.Height, exactPixels, hasAlpha);
+        }
+
+        var scale = maxDim / (float)maxTextureSize;
+        var width = Math.Max(1, (int)MathF.Round(image.Width / scale));
+        var height = Math.Max(1, (int)MathF.Round(image.Height / scale));
         var pixels = new byte[width * height * 4];
         var hasTransparency = false;
-        for (var y = 0; y < height; y++)
-        for (var x = 0; x < width; x++)
+
+        if (!useAreaDownsample)
         {
-            var sourceX = Math.Min(image.Width - 1, (int)(x * scale));
-            // glTF 2.0 UV (0,0) is top-left, matching StbImageSharp row 0 uploaded to OpenGL v=0.
-            var sourceY = Math.Min(image.Height - 1, (int)(y * scale));
-            var srcOffset = (sourceY * image.Width + sourceX) * 4;
-            var dstOffset = (y * width + x) * 4;
-            Buffer.BlockCopy(image.Data, srcOffset, pixels, dstOffset, 4);
-            if (pixels[dstOffset + 3] < 250)
-                hasTransparency = true;
+            for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var sourceX = Math.Min(image.Width - 1, (int)(x * scale));
+                var sourceY = Math.Min(image.Height - 1, (int)(y * scale));
+                var srcOffset = (sourceY * image.Width + sourceX) * 4;
+                var dstOffset = (y * width + x) * 4;
+                Buffer.BlockCopy(image.Data, srcOffset, pixels, dstOffset, 4);
+                if (pixels[dstOffset + 3] < 250)
+                    hasTransparency = true;
+            }
+            return new LaboratoryCharacterTexture(textureName, width, height, pixels, hasTransparency);
+        }
+
+        // Box/area averaging downsampler for crisp, alias-free facial details (eyes, eyelashes, lips).
+        var srcData = image.Data;
+        var srcW = image.Width;
+        var srcH = image.Height;
+        var stepX = (float)srcW / width;
+        var stepY = (float)srcH / height;
+
+        for (var y = 0; y < height; y++)
+        {
+            var sy0 = Math.Clamp((int)MathF.Floor(y * stepY), 0, srcH - 1);
+            var sy1 = Math.Clamp((int)MathF.Ceiling((y + 1) * stepY), sy0 + 1, srcH);
+            for (var x = 0; x < width; x++)
+            {
+                var sx0 = Math.Clamp((int)MathF.Floor(x * stepX), 0, srcW - 1);
+                var sx1 = Math.Clamp((int)MathF.Ceiling((x + 1) * stepX), sx0 + 1, srcW);
+
+                int r = 0, g = 0, b = 0, a = 0, count = 0;
+                for (var sy = sy0; sy < sy1; sy++)
+                {
+                    var rowBase = sy * srcW * 4;
+                    for (var sx = sx0; sx < sx1; sx++)
+                    {
+                        var o = rowBase + sx * 4;
+                        r += srcData[o];
+                        g += srcData[o + 1];
+                        b += srcData[o + 2];
+                        a += srcData[o + 3];
+                        count++;
+                    }
+                }
+
+                var dstOffset = (y * width + x) * 4;
+                pixels[dstOffset] = (byte)(r / count);
+                pixels[dstOffset + 1] = (byte)(g / count);
+                pixels[dstOffset + 2] = (byte)(b / count);
+                var alpha = (byte)(a / count);
+                pixels[dstOffset + 3] = alpha;
+                if (alpha < 250)
+                    hasTransparency = true;
+            }
         }
         return new LaboratoryCharacterTexture(textureName, width, height, pixels, hasTransparency);
     }
@@ -1294,7 +1399,9 @@ internal static class LaboratoryCharacterModel
                     primitive.AlphaFactor,
                     primitive.EmissiveFactor,
                     firstIndex,
-                    primitive.Indices.Length));
+                    primitive.Indices.Length,
+                    primitive.NormalTexture,
+                    primitive.RoughnessFactor));
             }
             else
             {
@@ -1310,7 +1417,8 @@ internal static class LaboratoryCharacterModel
                             batches.Add(new LaboratorySkinnedBatch(
                                 primitive.Texture, primitive.Transparent,
                                 primitive.ColorFactor, primitive.AlphaFactor, primitive.EmissiveFactor,
-                                firstIndex, indices.Count - firstIndex));
+                                firstIndex, indices.Count - firstIndex,
+                                primitive.NormalTexture, primitive.RoughnessFactor));
                         }
                         FlushChunk();
                         firstIndex = 0;
@@ -1327,7 +1435,8 @@ internal static class LaboratoryCharacterModel
                     batches.Add(new LaboratorySkinnedBatch(
                         primitive.Texture, primitive.Transparent,
                         primitive.ColorFactor, primitive.AlphaFactor, primitive.EmissiveFactor,
-                        firstIndex, indices.Count - firstIndex));
+                        firstIndex, indices.Count - firstIndex,
+                        primitive.NormalTexture, primitive.RoughnessFactor));
                 }
             }
         }
@@ -1358,7 +1467,9 @@ internal static class LaboratoryCharacterModel
                 primitive.TextureCoordinates,
                 joints,
                 weights,
-                primitive.Indices));
+                primitive.Indices,
+                primitive.NormalTexture,
+                primitive.RoughnessFactor));
         }
         return BuildSkinnedChunks(raw);
     }
@@ -1671,9 +1782,15 @@ internal static class LaboratoryCharacterModel
         return Vector3.Clamp(Vector3.Max(lit, emissive), Vector3.Zero, Vector3.One);
     }
 
-    private sealed record Material(string? Texture, Vector4 ColorFactor, Vector3 EmissiveFactor, bool Transparent)
+    private sealed record Material(
+        string? Texture,
+        string? NormalTexture,
+        Vector4 ColorFactor,
+        float RoughnessFactor,
+        Vector3 EmissiveFactor,
+        bool Transparent)
     {
-        public static Material Default { get; } = new(null, Vector4.One, Vector3.Zero, false);
+        public static Material Default { get; } = new(null, null, Vector4.One, 0.72f, Vector3.Zero, false);
     }
 
     private sealed record Skin(Matrix4x4[] Matrices);
@@ -1690,5 +1807,7 @@ internal static class LaboratoryCharacterModel
         Vector2[] TextureCoordinates,
         Vector4[] Joints,
         Vector4[] Weights,
-        uint[] Indices);
+        uint[] Indices,
+        string? NormalTexture = null,
+        float RoughnessFactor = 0.72f);
 }

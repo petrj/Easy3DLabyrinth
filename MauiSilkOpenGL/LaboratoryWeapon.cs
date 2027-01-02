@@ -28,7 +28,8 @@ internal static class LaboratoryWeapon
 
     public static LaboratorySkinnedModel[] LoadAllSkinned(
         Action<int, int, string>? onProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        GraphicsQualitySettings? quality = null)
     {
         var assetPaths = DiscoverAssetPaths();
         var models = new LaboratorySkinnedModel[assetPaths.Length];
@@ -37,7 +38,7 @@ internal static class LaboratoryWeapon
             cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(assetPaths[index]);
             onProgress?.Invoke(index, assetPaths.Length, name);
-            models[index] = LaboratoryCharacterModel.LoadSkinnedProp(assetPaths[index], $"weapon_{index}");
+            models[index] = LaboratoryCharacterModel.LoadSkinnedProp(assetPaths[index], $"weapon_{index}", quality: quality);
             onProgress?.Invoke(index + 1, assetPaths.Length, name);
         }
         return models;

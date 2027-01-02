@@ -129,7 +129,8 @@ internal static class LaboratoryProps
 
     public static (LaboratoryPropInstance[] Instances, LaboratoryCharacterTexture[] Textures) LoadAll(
         Action<int, int, string>? onProgress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        GraphicsQualitySettings? quality = null)
     {
         var assetPaths = LaboratoryCharacterModel.DiscoverGlbAssetPaths(PropsDirectory);
         if (assetPaths.Length == 0)
@@ -150,7 +151,8 @@ internal static class LaboratoryProps
                 $"prop_{i}",
                 fallbackExtent: 1.5f,
                 minRealisticExtent: 0.10f,
-                maxRealisticExtent: 6.0f);
+                maxRealisticExtent: 6.0f,
+                quality: quality);
             textures.AddRange(model.Textures);
             onProgress?.Invoke(i + 1, assetPaths.Length, fileName);
 
