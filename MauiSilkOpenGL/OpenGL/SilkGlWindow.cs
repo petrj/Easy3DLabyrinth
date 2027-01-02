@@ -70,6 +70,10 @@ public class SilkGlWindow : IDisposable
     private Dictionary<Key, bool> _keyStates = new();
     private readonly object _keyLock = new object();
     private char _suppressNextZoomChar;
+    private char _suppressNextDigitChar;
+    private bool _keypadDialogOpen;
+    private string _keypadInput = string.Empty;
+    private string? _keypadError;
     private Vector2D<int> _framebufferSize;
 #if WINDOWS
     private int _screenshotRequested;
@@ -189,6 +193,7 @@ public class SilkGlWindow : IDisposable
             SceneMode = mode;
             if (mode == GameSceneMode.Laboratory)
                 Laboratory.Reset();
+            CloseOfficeKeypadDialog();
         }
     }
 
@@ -372,7 +377,10 @@ public class SilkGlWindow : IDisposable
             _laboratoryRenderer is { IsReady: false }
             ? _laboratoryRenderer.GetLoadingState()
             : null;
-        _headerOverlay?.Render(_window, SceneMode, Game, _activeOverlayButton, _showOnScreenControls, laboratorySnapshot, loadingState);
+        OfficeKeypadDialogState? keypadDialog = SceneMode == GameSceneMode.Laboratory && _keypadDialogOpen
+            ? new OfficeKeypadDialogState(true, _keypadInput, _keypadError)
+            : null;
+        _headerOverlay?.Render(_window, SceneMode, Game, _activeOverlayButton, _showOnScreenControls, laboratorySnapshot, loadingState, keypadDialog);
 
 #if WINDOWS
         if (System.Threading.Interlocked.Exchange(ref _screenshotRequested, 0) != 0)
@@ -454,9 +462,48 @@ public class SilkGlWindow : IDisposable
 
     private void OnKeyDown(IKeyboard keyboard, Key key, int keyCode)
     {
+        if (SceneMode == GameSceneMode.Laboratory && _keypadDialogOpen)
+        {
+            if (key == Key.Escape)
+            {
+                CloseOfficeKeypadDialog();
+            }
+            else if (key == Key.Backspace)
+            {
+                if (_keypadInput.Length > 0)
+                    _keypadInput = _keypadInput[..^1];
+                _keypadError = null;
+            }
+            else if (key is Key.Enter or Key.KeypadEnter)
+            {
+                SubmitOfficeKeypadCode();
+            }
+            else if (TryMapDigitKey(key, out var digit))
+            {
+                AppendOfficeKeypadDigit(digit);
+                _suppressNextDigitChar = digit;
+            }
+            return;
+        }
+
         if (key == Key.Escape && _capturedMouse != null)
         {
             ReleaseMouseLook();
+            return;
+        }
+
+        if (SceneMode == GameSceneMode.Laboratory &&
+            key == Key.Space &&
+            Laboratory.IsNearOfficeKeypad &&
+            !Laboratory.IsOfficeDoorUnlocked &&
+            _laboratoryRenderer is { IsReady: true })
+        {
+            lock (_keyLock)
+            {
+                if (!_keyStates.TryGetValue(key, out var wasDown) || !wasDown)
+                    OpenOfficeKeypadDialog();
+                _keyStates[key] = true;
+            }
             return;
         }
 
@@ -524,6 +571,20 @@ public class SilkGlWindow : IDisposable
     {
         if (SceneMode != GameSceneMode.Laboratory)
             return;
+
+        if (_keypadDialogOpen)
+        {
+            if (character >= '0' && character <= '9')
+            {
+                if (_suppressNextDigitChar == character)
+                {
+                    _suppressNextDigitChar = '\0';
+                    return;
+                }
+                AppendOfficeKeypadDigit(character);
+            }
+            return;
+        }
 
         if (character != '+' && character != '-')
             return;
@@ -636,19 +697,38 @@ public class SilkGlWindow : IDisposable
         if (SceneMode == GameSceneMode.Laboratory && _laboratoryRenderer is { IsReady: false })
             return;
 
+        var showActionButton = SceneMode == GameSceneMode.Laboratory &&
+                               !_keypadDialogOpen &&
+                               Laboratory.IsNearOfficeKeypad &&
+                               !Laboratory.IsOfficeDoorUnlocked;
+
         var overlayButton = _window != null && _headerOverlay != null
-            ? _headerOverlay.HitTest(_window, SceneMode, mouse.Position.X, mouse.Position.Y, _showOnScreenControls)
+            ? _headerOverlay.HitTest(_window, SceneMode, mouse.Position.X, mouse.Position.Y, _showOnScreenControls, _keypadDialogOpen, showActionButton)
             : OverlayControlButton.None;
 
+        if (SceneMode == GameSceneMode.Laboratory && _keypadDialogOpen)
+        {
+            HandleOfficeKeypadDialogButton(overlayButton);
+            _isPointerDown = overlayButton != OverlayControlButton.None;
+            _activeOverlayButton = overlayButton;
+            return;
+        }
+
         if (SceneMode == GameSceneMode.Laboratory &&
-            overlayButton is OverlayControlButton.ZoomIn or OverlayControlButton.ZoomOut or OverlayControlButton.Crouch)
+            overlayButton is OverlayControlButton.ZoomIn or OverlayControlButton.ZoomOut or OverlayControlButton.Run or OverlayControlButton.Crouch or OverlayControlButton.OfficeKeypadPrompt)
         {
             if (overlayButton == OverlayControlButton.ZoomIn)
                 Laboratory.ZoomIn();
             else if (overlayButton == OverlayControlButton.ZoomOut)
                 Laboratory.ZoomOut();
-            else
+            else if (overlayButton == OverlayControlButton.Run)
+                Laboratory.ToggleRun();
+            else if (overlayButton == OverlayControlButton.Crouch)
                 Laboratory.ToggleCrouch();
+            else if (overlayButton == OverlayControlButton.OfficeKeypadPrompt &&
+                     Laboratory.IsNearOfficeKeypad &&
+                     !Laboratory.IsOfficeDoorUnlocked)
+                OpenOfficeKeypadDialog();
 
             _isPointerDown = true;
             _activeOverlayButton = overlayButton;
@@ -712,7 +792,12 @@ public class SilkGlWindow : IDisposable
         if (!_isPointerDown || _window == null || _headerOverlay == null)
             return;
 
-        if (_activeOverlayButton is OverlayControlButton.ZoomIn or OverlayControlButton.ZoomOut or OverlayControlButton.Crouch)
+        if (_activeOverlayButton is OverlayControlButton.ZoomIn
+            or OverlayControlButton.ZoomOut
+            or OverlayControlButton.Run
+            or OverlayControlButton.Crouch
+            or OverlayControlButton.OfficeKeypadPrompt
+            || _keypadDialogOpen)
             return;
 
         if (!_showOnScreenControls)
@@ -749,7 +834,7 @@ public class SilkGlWindow : IDisposable
 
     private void ApplyLaboratoryKeys(double deltaSeconds)
     {
-        if (SceneMode != GameSceneMode.Laboratory)
+        if (SceneMode != GameSceneMode.Laboratory || _keypadDialogOpen)
             return;
 
         var dt = Math.Clamp((float)deltaSeconds, 0f, 0.1f);
@@ -760,6 +845,7 @@ public class SilkGlWindow : IDisposable
         var strafe = 0f;
         var yawTurn = 0f;
         var pitchTurn = 0f;
+        var runHeld = false;
 
         lock (_keyLock)
         {
@@ -773,7 +859,10 @@ public class SilkGlWindow : IDisposable
             if (IsKeyHeld(Key.Right)) yawTurn -= 1f;
             if (IsKeyHeld(Key.PageUp)) pitchTurn += 1f;
             if (IsKeyHeld(Key.PageDown)) pitchTurn -= 1f;
+            runHeld = IsKeyHeld(Key.ShiftLeft) || IsKeyHeld(Key.ShiftRight);
         }
+
+        Laboratory.SetRunHeld(runHeld);
 
         const float moveSpeed = 0.68f;
         const float strafeSpeed = 0.72f;
@@ -852,11 +941,95 @@ public class SilkGlWindow : IDisposable
         }
     }
 
+    private void OpenOfficeKeypadDialog()
+    {
+        if (Laboratory.IsOfficeDoorUnlocked)
+            return;
+
+        ReleaseMouseLook();
+        Laboratory.SetRunHeld(false);
+        _keypadDialogOpen = true;
+        _keypadInput = string.Empty;
+        _keypadError = null;
+        lock (_keyLock)
+            _keyStates.Clear();
+    }
+
+    private static bool TryMapDigitKey(Key key, out char digit)
+    {
+        if (key is >= Key.Number0 and <= Key.Number9)
+        {
+            digit = (char)('0' + (int)(key - Key.Number0));
+            return true;
+        }
+        if (key is >= Key.Keypad0 and <= Key.Keypad9)
+        {
+            digit = (char)('0' + (int)(key - Key.Keypad0));
+            return true;
+        }
+        digit = '\0';
+        return false;
+    }
+
+    private void CloseOfficeKeypadDialog()
+    {
+        _keypadDialogOpen = false;
+        _keypadInput = string.Empty;
+        _keypadError = null;
+        _suppressNextDigitChar = '\0';
+    }
+
+    private void AppendOfficeKeypadDigit(char digit)
+    {
+        if (_keypadInput.Length >= 8)
+            return;
+
+        _keypadInput += digit;
+        _keypadError = null;
+    }
+
+    private void SubmitOfficeKeypadCode()
+    {
+        if (Laboratory.TryUnlockOfficeDoor(_keypadInput))
+        {
+            CloseOfficeKeypadDialog();
+            NotifyState("Office door unlocked!");
+        }
+        else
+        {
+            _keypadError = "Wrong code";
+            _keypadInput = string.Empty;
+        }
+    }
+
+    private void HandleOfficeKeypadDialogButton(OverlayControlButton button)
+    {
+        if (button is >= OverlayControlButton.Keypad0 and <= OverlayControlButton.Keypad9)
+        {
+            var digit = (char)('0' + (int)(button - OverlayControlButton.Keypad0));
+            AppendOfficeKeypadDigit(digit);
+        }
+        else if (button == OverlayControlButton.KeypadClear)
+        {
+            _keypadInput = string.Empty;
+            _keypadError = null;
+        }
+        else if (button == OverlayControlButton.KeypadEnter)
+        {
+            SubmitOfficeKeypadCode();
+        }
+        else if (button == OverlayControlButton.KeypadCancel)
+        {
+            CloseOfficeKeypadDialog();
+        }
+    }
+
     private void CleanupGlBuffers()
     {
         lock (_lock)
         {
             ReleaseMouseLook();
+            CloseOfficeKeypadDialog();
             _labyrinthRenderer?.Dispose();
             _spaceRenderer?.Dispose();
             _laboratoryRenderer?.Dispose();

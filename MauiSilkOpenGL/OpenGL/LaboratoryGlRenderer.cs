@@ -38,6 +38,10 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
     private LaboratoryMeshBatch[] _roomBatches = [];
     private LaboratoryPropInstance[] _props = [];
     private LaboratoryCharacterInstance[] _characters = [];
+    private LaboratorySkinnedModel? _officeDoorNorthLeaf;
+    private LaboratorySkinnedModel? _officeDoorSouthLeaf;
+    private LaboratorySkinnedModel? _officeKeypadLedLocked;
+    private LaboratorySkinnedModel? _officeKeypadLedUnlocked;
     private bool _thirdPersonCamera;
     private bool _sceneUploaded;
     private bool _hidePlayerCharacter;
@@ -148,6 +152,10 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _roomBatches = scene.RoomBatches;
         _props = scene.Props;
         _characters = scene.Characters;
+        _officeDoorNorthLeaf = scene.OfficeDoorNorthLeaf;
+        _officeDoorSouthLeaf = scene.OfficeDoorSouthLeaf;
+        _officeKeypadLedLocked = scene.OfficeKeypadLedLocked;
+        _officeKeypadLedUnlocked = scene.OfficeKeypadLedUnlocked;
         _thirdPersonCamera = scene.HasPlayerCharacter;
         _frameCharacterBones = new Matrix4x4[_characters.Length][];
         for (var i = 0; i < _characters.Length; i++)
@@ -171,6 +179,11 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             if (character.WeaponModel != null)
                 UploadSkinnedModel(character.WeaponModel);
         }
+
+        if (_officeDoorNorthLeaf != null) UploadSkinnedModel(_officeDoorNorthLeaf);
+        if (_officeDoorSouthLeaf != null) UploadSkinnedModel(_officeDoorSouthLeaf);
+        if (_officeKeypadLedLocked != null) UploadSkinnedModel(_officeKeypadLedLocked);
+        if (_officeKeypadLedUnlocked != null) UploadSkinnedModel(_officeKeypadLedUnlocked);
 
         LoadTextures(scene.RoomTextures, scene.AssetTextures);
         lock (_loadLock)
@@ -224,8 +237,8 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
                 DrawRoomBatch(_roomBatches[i]);
         }
 
-        // 2. Opaque GLB lab props, animated characters, and live-attached weapons pass
-        if (_props.Length > 0 || _characters.Length > 0)
+        // 2. Opaque GLB lab props, animated office doors, animated characters, and live-attached weapons pass
+        if (_props.Length > 0 || _characters.Length > 0 || _officeDoorNorthLeaf != null)
         {
             _gl.UseProgram(_skinProgram);
             _gl.UniformMatrix4(_skinViewLocation, 1, false, (float*)&view);
@@ -233,6 +246,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             _gl.Uniform1(_skinTextureLocation, 0);
 
             DrawPropsPass(transparent: false);
+            DrawOfficeDoorPass(snapshot);
             DrawSkinnedPass(transparent: false);
 
             // 3. Translucent pass (hair/eyelashes + translucent prop glass like bio-pods & cabinets)
@@ -267,6 +281,35 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             var world = prop.WorldTransform;
             _gl.UniformMatrix4(_skinModelLocation, 1, false, (float*)&world);
             DrawGpuSkinnedModel(gpuModel, transparent);
+        }
+    }
+
+    private void DrawOfficeDoorPass(LaboratorySnapshot snapshot)
+    {
+        if (_officeDoorNorthLeaf == null && _officeDoorSouthLeaf == null && _officeKeypadLedLocked == null)
+            return;
+
+        fixed (Matrix4x4* idPtr = _identityBones)
+            _gl.UniformMatrix4(_skinBonesLocation, 1, false, (float*)idPtr);
+
+        LaboratoryScene.ComputeOfficeDoorTransforms(snapshot, out var northWorld, out var southWorld);
+        if (_officeDoorNorthLeaf != null && _gpuModels.TryGetValue(_officeDoorNorthLeaf, out var northGpu))
+        {
+            _gl.UniformMatrix4(_skinModelLocation, 1, false, (float*)&northWorld);
+            DrawGpuSkinnedModel(northGpu, transparent: false);
+        }
+        if (_officeDoorSouthLeaf != null && _gpuModels.TryGetValue(_officeDoorSouthLeaf, out var southGpu))
+        {
+            _gl.UniformMatrix4(_skinModelLocation, 1, false, (float*)&southWorld);
+            DrawGpuSkinnedModel(southGpu, transparent: false);
+        }
+
+        var ledModel = snapshot.IsOfficeDoorUnlocked ? _officeKeypadLedUnlocked : _officeKeypadLedLocked;
+        if (ledModel != null && _gpuModels.TryGetValue(ledModel, out var ledGpu))
+        {
+            var identity = Matrix4x4.Identity;
+            _gl.UniformMatrix4(_skinModelLocation, 1, false, (float*)&identity);
+            DrawGpuSkinnedModel(ledGpu, transparent: false);
         }
     }
 

@@ -15,8 +15,25 @@ internal enum OverlayControlButton
     Right = 4,
     ZoomOut = 5,
     ZoomIn = 6,
-    Crouch = 7
+    Crouch = 7,
+    OfficeKeypadPrompt = 8,
+    Run = 9,
+    Keypad0 = 10,
+    Keypad1 = 11,
+    Keypad2 = 12,
+    Keypad3 = 13,
+    Keypad4 = 14,
+    Keypad5 = 15,
+    Keypad6 = 16,
+    Keypad7 = 17,
+    Keypad8 = 18,
+    Keypad9 = 19,
+    KeypadClear = 20,
+    KeypadEnter = 21,
+    KeypadCancel = 22
 }
+
+internal readonly record struct OfficeKeypadDialogState(bool IsOpen, string Input, string? ErrorMessage);
 
 internal sealed unsafe class HeaderOverlayRenderer : IDisposable
 {
@@ -76,12 +93,27 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         GameSceneMode sceneMode,
         float windowX,
         float windowY,
-        bool showOnScreenControls = true)
+        bool showOnScreenControls = true,
+        bool keypadDialogOpen = false,
+        bool showOfficeKeypadPrompt = false)
     {
         var width = (float)window.Size.X;
         var height = (float)window.Size.Y;
         if (width <= 0 || height <= 0)
             return OverlayControlButton.None;
+
+        if (keypadDialogOpen)
+        {
+            foreach (var rect in GetKeypadDialogButtonRects(width, height, scale: 1f))
+            {
+                if (windowX >= rect.X && windowX <= rect.X + rect.Width &&
+                    windowY >= rect.Y && windowY <= rect.Y + rect.Height)
+                {
+                    return rect.Button;
+                }
+            }
+            return OverlayControlButton.None;
+        }
 
         if (sceneMode == GameSceneMode.Laboratory)
         {
@@ -92,6 +124,16 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
                     windowY >= rect.Y && windowY <= rect.Y + rect.Height)
                 {
                     return rect.Button;
+                }
+            }
+
+            if (showOfficeKeypadPrompt)
+            {
+                var prompt = GetOfficeKeypadPromptRect(width, height, scale: 1f);
+                if (windowX >= prompt.X && windowX <= prompt.X + prompt.Width &&
+                    windowY >= prompt.Y && windowY <= prompt.Y + prompt.Height)
+                {
+                    return prompt.Button;
                 }
             }
         }
@@ -118,7 +160,8 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         OverlayControlButton activeButton = OverlayControlButton.None,
         bool showOnScreenControls = true,
         LaboratorySnapshot? laboratorySnapshot = null,
-        (float Progress, string Status)? loadingState = null)
+        (float Progress, string Status)? loadingState = null,
+        OfficeKeypadDialogState? keypadDialog = null)
     {
         var size = window.FramebufferSize;
         if (size.X <= 0 || size.Y <= 0)
@@ -134,7 +177,7 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         var objective = isSpace
             ? LocalizationManager.GetString("EnterpriseInOrbit")
             : isLaboratory
-                ? "W/S move, A/D strafe, arrows turn, C crouch, +/- zoom"
+                ? "WASD move, Shift run, C crouch, +/- zoom, Space action"
                 : LocalizationManager.GetString(
                     "LevelFormat",
                     game.Level,
@@ -193,6 +236,9 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
                     case OverlayControlButton.ZoomIn:
                         AddHeaderActionButton(rect, "+", pressed, active: isZoomed, enabled: canZoomIn, dpiScale);
                         break;
+                    case OverlayControlButton.Run:
+                        AddHeaderActionButton(rect, "Run", pressed, active: lab.IsRunning, enabled: true, dpiScale);
+                        break;
                     case OverlayControlButton.Crouch:
                         AddHeaderActionButton(rect, lab.IsCrouching ? "Stand" : "Crouch", pressed, active: lab.IsCrouching, enabled: true, dpiScale);
                         break;
@@ -200,8 +246,10 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
             }
         }
 
+        var isKeypadOpen = keypadDialog is { IsOpen: true };
+
         // Corner touch/click controls (bottom-left: Forward/Backward; bottom-right: Left/Right)
-        if (showOnScreenControls && !loadingState.HasValue)
+        if (showOnScreenControls && !loadingState.HasValue && !isKeypadOpen)
         {
             foreach (var rect in GetButtonRects(width, height, dpiScale))
             {
@@ -209,8 +257,23 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
             }
         }
 
+        if (isLaboratory && !loadingState.HasValue && !isKeypadOpen &&
+            laboratorySnapshot is { NearOfficeKeypad: true, IsOfficeDoorUnlocked: false })
+        {
+            var promptRect = GetOfficeKeypadPromptRect(width, height, dpiScale);
+            AddHeaderActionButton(
+                promptRect,
+                "Action [Space]",
+                pressed: activeButton == OverlayControlButton.OfficeKeypadPrompt,
+                active: true,
+                enabled: true,
+                dpiScale);
+        }
+
         if (loadingState.HasValue)
             AddLoadingOverlay(width, height, loadingState.Value.Progress, loadingState.Value.Status, dpiScale);
+        else if (isKeypadOpen)
+            AddKeypadDialogOverlay(width, height, keypadDialog!.Value, activeButton, dpiScale);
 
         var depthWasEnabled = _gl.IsEnabled(EnableCap.DepthTest);
         var blendWasEnabled = _gl.IsEnabled(EnableCap.Blend);
@@ -350,23 +413,151 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         AddText(percentText, SemiboldWeight, cardX + (cardW - pctW) * 0.5f, cardY + 108f * scale, pctScale, new Vector4(103f / 255f, 232f / 255f, 249f / 255f, 1f));
     }
 
+    private static HeaderButtonRect GetOfficeKeypadPromptRect(float width, float height, float scale)
+    {
+        var btnW = 178f * scale;
+        var btnH = 40f * scale;
+        var x = (width - btnW) * 0.5f;
+        var y = height - 28f * scale - btnH;
+        return new HeaderButtonRect(OverlayControlButton.OfficeKeypadPrompt, x, y, btnW, btnH);
+    }
+
+    private static HeaderButtonRect[] GetKeypadDialogButtonRects(float width, float height, float scale)
+    {
+        var cardW = MathF.Min(width - 40f * scale, 290f * scale);
+        var cardH = 356f * scale;
+        var cardX = (width - cardW) * 0.5f;
+        var cardY = (height - cardH) * 0.5f;
+
+        var gap = 10f * scale;
+        var padX = 24f * scale;
+        var keyW = (cardW - padX * 2f - gap * 2f) / 3f;
+        var keyH = 44f * scale;
+        var gridTop = cardY + 114f * scale;
+
+        OverlayControlButton[] gridButtons =
+        [
+            OverlayControlButton.Keypad1, OverlayControlButton.Keypad2, OverlayControlButton.Keypad3,
+            OverlayControlButton.Keypad4, OverlayControlButton.Keypad5, OverlayControlButton.Keypad6,
+            OverlayControlButton.Keypad7, OverlayControlButton.Keypad8, OverlayControlButton.Keypad9,
+            OverlayControlButton.KeypadClear, OverlayControlButton.Keypad0, OverlayControlButton.KeypadEnter
+        ];
+
+        var rects = new HeaderButtonRect[13];
+        for (var i = 0; i < 12; i++)
+        {
+            var row = i / 3;
+            var col = i % 3;
+            rects[i] = new HeaderButtonRect(
+                gridButtons[i],
+                cardX + padX + col * (keyW + gap),
+                gridTop + row * (keyH + gap),
+                keyW,
+                keyH);
+        }
+
+        var cancelY = gridTop + 4f * (keyH + gap) + 2f * scale;
+        rects[12] = new HeaderButtonRect(
+            OverlayControlButton.KeypadCancel,
+            cardX + padX,
+            cancelY,
+            cardW - padX * 2f,
+            34f * scale);
+
+        return rects;
+    }
+
+    private void AddKeypadDialogOverlay(
+        float width,
+        float height,
+        OfficeKeypadDialogState dialog,
+        OverlayControlButton activeButton,
+        float scale)
+    {
+        AddRect(_rectVertices, 0f, 0f, width, height, new Vector4(6f / 255f, 10f / 255f, 18f / 255f, 0.72f));
+
+        var cardW = MathF.Min(width - 40f * scale, 290f * scale);
+        var cardH = 356f * scale;
+        var cardX = (width - cardW) * 0.5f;
+        var cardY = (height - cardH) * 0.5f;
+
+        AddOctagonRect(_rectVertices, cardX, cardY, cardW, cardH, new Vector4(34f / 255f, 211f / 255f, 238f / 255f, 0.90f), 12f * scale);
+        var border = 2f * scale;
+        AddOctagonRect(_rectVertices, cardX + border, cardY + border, cardW - border * 2f, cardH - border * 2f, new Vector4(16f / 255f, 24f / 255f, 39f / 255f, 0.97f), 10f * scale);
+
+        var title = "Office Door Keypad";
+        var titleScale = (17.5f * scale) / _baseFontSize;
+        var titleW = MeasureTextWidth(title, SemiboldWeight, titleScale);
+        AddText(title, SemiboldWeight, cardX + (cardW - titleW) * 0.5f, cardY + 14f * scale, titleScale, new Vector4(248f / 255f, 250f / 255f, 252f / 255f, 1f));
+
+        // Digital code display box
+        var padX = 24f * scale;
+        var dispX = cardX + padX;
+        var dispY = cardY + 46f * scale;
+        var dispW = cardW - padX * 2f;
+        var dispH = 40f * scale;
+        AddRect(_rectVertices, dispX, dispY, dispW, dispH, new Vector4(8f / 255f, 30f / 255f, 40f / 255f, 1f));
+        AddRect(_rectVertices, dispX, dispY + dispH - 1.5f * scale, dispW, 1.5f * scale, new Vector4(34f / 255f, 211f / 255f, 238f / 255f, 0.65f));
+
+        var displayText = string.IsNullOrEmpty(dialog.Input) ? "----" : dialog.Input;
+        var displayScale = (20f * scale) / _baseFontSize;
+        var displayW = MeasureTextWidth(displayText, SemiboldWeight, displayScale);
+        var displayColor = string.IsNullOrEmpty(dialog.Input)
+            ? new Vector4(100f / 255f, 116f / 255f, 139f / 255f, 1f)
+            : new Vector4(103f / 255f, 232f / 255f, 249f / 255f, 1f);
+        AddText(displayText, SemiboldWeight, dispX + (dispW - displayW) * 0.5f, dispY + (dispH - _lineHeight * displayScale) * 0.5f, displayScale, displayColor);
+
+        var hintText = !string.IsNullOrEmpty(dialog.ErrorMessage) ? dialog.ErrorMessage : "Enter PIN code";
+        var hintColor = !string.IsNullOrEmpty(dialog.ErrorMessage)
+            ? new Vector4(248f / 255f, 113f / 255f, 113f / 255f, 1f)
+            : new Vector4(148f / 255f, 163f / 255f, 184f / 255f, 1f);
+        var hintScale = (12.5f * scale) / _baseFontSize;
+        var hintW = MeasureTextWidth(hintText, RegularWeight, hintScale);
+        AddText(hintText, RegularWeight, cardX + (cardW - hintW) * 0.5f, cardY + 92f * scale, hintScale, hintColor);
+
+        foreach (var rect in GetKeypadDialogButtonRects(width, height, scale))
+        {
+            var label = rect.Button switch
+            {
+                OverlayControlButton.Keypad0 => "0",
+                OverlayControlButton.Keypad1 => "1",
+                OverlayControlButton.Keypad2 => "2",
+                OverlayControlButton.Keypad3 => "3",
+                OverlayControlButton.Keypad4 => "4",
+                OverlayControlButton.Keypad5 => "5",
+                OverlayControlButton.Keypad6 => "6",
+                OverlayControlButton.Keypad7 => "7",
+                OverlayControlButton.Keypad8 => "8",
+                OverlayControlButton.Keypad9 => "9",
+                OverlayControlButton.KeypadClear => "C",
+                OverlayControlButton.KeypadEnter => "OK",
+                _ => "Cancel"
+            };
+            var active = rect.Button == OverlayControlButton.KeypadEnter;
+            AddHeaderActionButton(rect, label, pressed: rect.Button == activeButton, active: active, enabled: true, scale);
+        }
+    }
+
     private static HeaderButtonRect[] GetLaboratoryHeaderButtonRects(float width, float bannerHeight, float scale)
     {
         var buttonHeight = 34f * scale;
         var zoomWidth = 36f * scale;
+        var runWidth = 56f * scale;
         var crouchWidth = 78f * scale;
         var gap = 8f * scale;
         var marginRight = 20f * scale;
         var y = (bannerHeight - buttonHeight) * 0.5f;
 
         var crouchX = width - marginRight - crouchWidth;
-        var zoomInX = crouchX - gap - zoomWidth;
+        var runX = crouchX - gap - runWidth;
+        var zoomInX = runX - gap - zoomWidth;
         var zoomOutX = zoomInX - gap - zoomWidth;
 
         return
         [
             new HeaderButtonRect(OverlayControlButton.ZoomOut, zoomOutX, y, zoomWidth, buttonHeight),
             new HeaderButtonRect(OverlayControlButton.ZoomIn, zoomInX, y, zoomWidth, buttonHeight),
+            new HeaderButtonRect(OverlayControlButton.Run, runX, y, runWidth, buttonHeight),
             new HeaderButtonRect(OverlayControlButton.Crouch, crouchX, y, crouchWidth, buttonHeight)
         ];
     }

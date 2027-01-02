@@ -35,7 +35,10 @@ public class OpenGlActivity : AndroidActivity
     private TextView? _objectiveLabel;
     private global::Android.Widget.Button? _zoomOutButton;
     private global::Android.Widget.Button? _zoomInButton;
+    private global::Android.Widget.Button? _runButton;
     private global::Android.Widget.Button? _crouchButton;
+    private global::Android.Widget.Button? _officeKeypadButton;
+    private AlertDialog? _officeKeypadDialog;
     private FrameLayout? _loadingOverlay;
     private global::Android.Widget.ProgressBar? _loadingProgressBar;
     private TextView? _loadingStatusLabel;
@@ -45,6 +48,8 @@ public class OpenGlActivity : AndroidActivity
     private bool _lastZoomCanIn;
     private bool _lastZoomCanOut;
     private bool _lastZoomActive;
+    private bool _lastIsRunning;
+    private bool _lastIsCrouching;
     private Handler? _controlHandler;
     private Java.Lang.Runnable? _controlTick;
     private readonly Stopwatch _controlClock = Stopwatch.StartNew();
@@ -198,7 +203,30 @@ public class OpenGlActivity : AndroidActivity
             _zoomInButton.Click += (s, e) => StepLaboratoryZoomIn();
             _headerLayout.AddView(_zoomInButton, new LinearLayout.LayoutParams(Dp(36), Dp(34))
             {
-                RightMargin = Dp(8)
+                RightMargin = Dp(6)
+            });
+
+            _runButton = new global::Android.Widget.Button(this)
+            {
+                Text = "Run",
+                TextSize = 12,
+                Background = CreateCrouchButtonBackground(crouching: false),
+                Focusable = false,
+                FocusableInTouchMode = false
+            };
+            _runButton.SetTextColor(global::Android.Graphics.Color.White);
+            _runButton.SetAllCaps(false);
+            _runButton.SetMinimumWidth(0);
+            _runButton.SetMinimumHeight(0);
+            _runButton.SetMinWidth(0);
+            _runButton.SetMinHeight(0);
+            _runButton.SetPadding(Dp(10), 0, Dp(10), 0);
+            _runButton.Click += (s, e) => ToggleLaboratoryRun();
+            _headerLayout.AddView(_runButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WrapContent,
+                Dp(34))
+            {
+                RightMargin = Dp(6)
             });
 
             _crouchButton = new global::Android.Widget.Button(this)
@@ -226,6 +254,7 @@ public class OpenGlActivity : AndroidActivity
             };
             _headerLayout.AddView(_crouchButton, crouchParams);
             UpdateLaboratoryZoomButtons(force: true);
+            UpdateLaboratoryPoseButtons(force: true);
         }
 
         // Compact Close button
@@ -272,7 +301,10 @@ public class OpenGlActivity : AndroidActivity
                 touchControlMode != TouchControlMode.None);
 
         if (_sceneMode == GameSceneMode.Laboratory)
+        {
+            AddLaboratoryOfficeKeypadButton(rootLayout);
             AddLaboratoryLoadingOverlay(rootLayout);
+        }
 
         rootLayout.AddView(_headerLayout, headerParams);
         SetupControlLoop();
@@ -691,7 +723,10 @@ public class OpenGlActivity : AndroidActivity
         if (moveInput == 0f && turnInput == 0f && strafeInput == 0f && lookVerticalInput == 0f)
         {
             if (_sceneMode == GameSceneMode.Laboratory)
+            {
                 UpdateLaboratoryZoomButtons();
+                UpdateLaboratoryOfficeKeypadButton();
+            }
             return;
         }
 
@@ -716,6 +751,7 @@ public class OpenGlActivity : AndroidActivity
             if (strafeInput != 0f) _laboratory.MoveSideways(moveSpeed * strafeInput * dt);
             if (lookVerticalInput != 0f) _laboratory.LookVertical(rotateSpeed * lookVerticalInput * dt);
             UpdateLaboratoryZoomButtons();
+            UpdateLaboratoryOfficeKeypadButton();
             return;
         }
 
@@ -732,6 +768,25 @@ public class OpenGlActivity : AndroidActivity
         if (keyCode == Keycode.Escape || keyCode == Keycode.ButtonB)
         {
             Finish();
+            return true;
+        }
+
+        if (_sceneMode == GameSceneMode.Laboratory &&
+            keyCode == Keycode.Space &&
+            _laboratory.IsNearOfficeKeypad &&
+            !_laboratory.IsOfficeDoorUnlocked)
+        {
+            if (e == null || e.RepeatCount == 0)
+                ShowOfficeKeypadDialog();
+            return true;
+        }
+
+        if (_sceneMode == GameSceneMode.Laboratory &&
+            keyCode is Keycode.ShiftLeft or Keycode.ShiftRight)
+        {
+            _heldKeys.Add(keyCode);
+            _laboratory.SetRunHeld(true);
+            UpdateLaboratoryPoseButtons();
             return true;
         }
 
@@ -772,6 +827,15 @@ public class OpenGlActivity : AndroidActivity
 
     public override bool OnKeyUp([GeneratedEnum] Keycode keyCode, KeyEvent? e)
     {
+        if (_sceneMode == GameSceneMode.Laboratory &&
+            keyCode is Keycode.ShiftLeft or Keycode.ShiftRight)
+        {
+            _heldKeys.Remove(keyCode);
+            _laboratory.SetRunHeld(_heldKeys.Contains(Keycode.ShiftLeft) || _heldKeys.Contains(Keycode.ShiftRight));
+            UpdateLaboratoryPoseButtons();
+            return true;
+        }
+
         var action = MapKeyToAction(keyCode);
         if (action == TouchControlAction.None)
             return base.OnKeyUp(keyCode, e);
@@ -845,6 +909,8 @@ public class OpenGlActivity : AndroidActivity
         _leftPointerActions.Clear();
         _rightPointerActions.Clear();
         _heldKeys.Clear();
+        _laboratory.SetRunHeld(false);
+        UpdateLaboratoryPoseButtons();
         _activeControls = TouchControlAction.None;
         _keyControls = TouchControlAction.None;
         _hatControls = TouchControlAction.None;
@@ -853,6 +919,135 @@ public class OpenGlActivity : AndroidActivity
         _stickStrafe = 0f;
         foreach (var button in _controlButtons.Values)
             button.Background = CreateButtonBackground(pressed: false);
+    }
+
+    private void AddLaboratoryOfficeKeypadButton(FrameLayout rootLayout)
+    {
+        _officeKeypadButton = new global::Android.Widget.Button(this)
+        {
+            Text = "Action",
+            TextSize = 14,
+            Typeface = Typeface.DefaultBold,
+            Background = CreateCrouchButtonBackground(crouching: true),
+            Focusable = false,
+            FocusableInTouchMode = false,
+            Visibility = ViewStates.Gone
+        };
+        _officeKeypadButton.SetTextColor(global::Android.Graphics.Color.White);
+        _officeKeypadButton.SetAllCaps(false);
+        _officeKeypadButton.SetPadding(Dp(20), Dp(10), Dp(20), Dp(10));
+        _officeKeypadButton.Elevation = Dp(8);
+        _officeKeypadButton.Click += (s, e) =>
+        {
+            if (_laboratory.IsNearOfficeKeypad && !_laboratory.IsOfficeDoorUnlocked)
+                ShowOfficeKeypadDialog();
+        };
+
+        var buttonParams = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WrapContent,
+            ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Bottom | GravityFlags.CenterHorizontal,
+            BottomMargin = Dp(26)
+        };
+        rootLayout.AddView(_officeKeypadButton, buttonParams);
+    }
+
+    private void UpdateLaboratoryOfficeKeypadButton()
+    {
+        if (_officeKeypadButton == null)
+            return;
+
+        var isLoading = _loadingOverlay?.Visibility == ViewStates.Visible;
+        var canAct = !isLoading && _laboratory.IsNearOfficeKeypad && !_laboratory.IsOfficeDoorUnlocked;
+        var desiredVisibility = canAct ? ViewStates.Visible : ViewStates.Gone;
+        if (_officeKeypadButton.Visibility != desiredVisibility)
+            _officeKeypadButton.Visibility = desiredVisibility;
+    }
+
+    private void ShowOfficeKeypadDialog()
+    {
+        if (IsFinishing || IsDestroyed || _laboratory.IsOfficeDoorUnlocked)
+            return;
+
+        if (_officeKeypadDialog is { IsShowing: true })
+            return;
+
+        ResetControls();
+
+        var container = new LinearLayout(this)
+        {
+            Orientation = Orientation.Vertical
+        };
+        container.SetPadding(Dp(24), Dp(12), Dp(24), Dp(4));
+
+        var input = new EditText(this)
+        {
+            Hint = "PIN code",
+            InputType = global::Android.Text.InputTypes.ClassNumber,
+            Gravity = GravityFlags.CenterHorizontal,
+            TextSize = 22,
+            Typeface = Typeface.Monospace,
+            ImeOptions = global::Android.Views.InputMethods.ImeAction.Done
+        };
+        input.SetFilters([new global::Android.Text.InputFilterLengthFilter(8)]);
+        container.AddView(input, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent,
+            ViewGroup.LayoutParams.WrapContent));
+
+        var builder = new AlertDialog.Builder(this);
+        builder.SetTitle("Office Door Keypad");
+        builder.SetMessage("Enter access code to unlock the Office door:");
+        builder.SetView(container);
+        builder.SetPositiveButton("Unlock", (EventHandler<global::Android.Content.DialogClickEventArgs>?)null);
+        builder.SetNegativeButton("Cancel", (s, e) => { });
+
+        var dialog = builder.Create();
+        if (dialog == null)
+            return;
+
+        _officeKeypadDialog = dialog;
+        dialog.DismissEvent += (s, e) =>
+        {
+            if (ReferenceEquals(_officeKeypadDialog, dialog))
+                _officeKeypadDialog = null;
+        };
+
+        void TrySubmit()
+        {
+            var code = input.Text?.Trim() ?? string.Empty;
+            if (_laboratory.TryUnlockOfficeDoor(code))
+            {
+                dialog.Dismiss();
+                UpdateLaboratoryOfficeKeypadButton();
+                Toast.MakeText(this, "Office door unlocked!", ToastLength.Short)?.Show();
+            }
+            else
+            {
+                input.Error = "Wrong code";
+                input.Text = string.Empty;
+                input.RequestFocus();
+            }
+        }
+
+        input.EditorAction += (s, e) =>
+        {
+            if (e.ActionId == global::Android.Views.InputMethods.ImeAction.Done ||
+                e.Event?.KeyCode == Keycode.Enter)
+            {
+                TrySubmit();
+                e.Handled = true;
+            }
+        };
+
+        dialog.Window?.SetSoftInputMode(SoftInput.StateVisible);
+        dialog.Show();
+
+        var unlockButton = dialog.GetButton((int)global::Android.Content.DialogButtonType.Positive);
+        if (unlockButton != null)
+            unlockButton.Click += (s, e) => TrySubmit();
+
+        input.RequestFocus();
     }
 
     private void AddLaboratoryLoadingOverlay(FrameLayout rootLayout)
@@ -1017,6 +1212,7 @@ public class OpenGlActivity : AndroidActivity
             if (_loadingOverlay != null)
                 _loadingOverlay.Visibility = ViewStates.Gone;
             UpdateLaboratoryZoomButtons(force: true);
+            UpdateLaboratoryOfficeKeypadButton();
         });
     }
 
@@ -1077,9 +1273,31 @@ public class OpenGlActivity : AndroidActivity
         _zoomOutButton.Background = CreateCrouchButtonBackground(crouching: active);
     }
 
+    private void ToggleLaboratoryRun()
+    {
+        _laboratory.ToggleRun();
+        UpdateLaboratoryPoseButtons(force: true);
+    }
+
     private void ToggleLaboratoryCrouch()
     {
-        var crouching = _laboratory.ToggleCrouch();
+        _laboratory.ToggleCrouch();
+        UpdateLaboratoryPoseButtons(force: true);
+    }
+
+    private void UpdateLaboratoryPoseButtons(bool force = false)
+    {
+        var running = _laboratory.IsRunning;
+        var crouching = _laboratory.IsCrouching;
+        if (!force && running == _lastIsRunning && crouching == _lastIsCrouching)
+            return;
+
+        _lastIsRunning = running;
+        _lastIsCrouching = crouching;
+
+        if (_runButton != null)
+            _runButton.Background = CreateCrouchButtonBackground(crouching: running);
+
         if (_crouchButton != null)
         {
             _crouchButton.Text = crouching ? "Stand" : "Crouch";
@@ -1135,7 +1353,7 @@ public class OpenGlActivity : AndroidActivity
         {
             _objectiveLabel.Text = _sceneMode == GameSceneMode.SpaceDemo
                 ? LocalizationManager.GetString("EnterpriseInOrbit")
-                : "W/S move · A/D strafe · C crouch · +/- zoom";
+                : "WASD move · Shift run · C crouch · +/- zoom · Space action";
             return;
         }
 
@@ -1176,6 +1394,8 @@ public class OpenGlActivity : AndroidActivity
 
     protected override void OnDestroy()
     {
+        _officeKeypadDialog?.Dismiss();
+        _officeKeypadDialog = null;
         _laboratoryLoadCts?.Cancel();
         _laboratoryLoadCts?.Dispose();
         _laboratoryLoadCts = null;

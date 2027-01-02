@@ -34,6 +34,10 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private LaboratoryCharacterInstance[] _characters = [];
     private LaboratoryCharacterTexture[] _assetTextures = [];
     private LaboratoryCharacterTexture[]? _roomTextures;
+    private LaboratorySkinnedModel? _officeDoorNorthLeaf;
+    private LaboratorySkinnedModel? _officeDoorSouthLeaf;
+    private LaboratorySkinnedModel? _officeKeypadLedLocked;
+    private LaboratorySkinnedModel? _officeKeypadLedUnlocked;
     private bool _thirdPersonCamera;
     private readonly LaboratoryCharacterAnimator _animator = new();
     private readonly Stopwatch _animationClock = Stopwatch.StartNew();
@@ -183,6 +187,10 @@ void main() {
         _characters = scene.Characters;
         _assetTextures = scene.AssetTextures;
         _roomTextures = scene.RoomTextures;
+        _officeDoorNorthLeaf = scene.OfficeDoorNorthLeaf;
+        _officeDoorSouthLeaf = scene.OfficeDoorSouthLeaf;
+        _officeKeypadLedLocked = scene.OfficeKeypadLedLocked;
+        _officeKeypadLedUnlocked = scene.OfficeKeypadLedUnlocked;
         _thirdPersonCamera = scene.HasPlayerCharacter;
 
         _frameCharacterBones = new Matrix4x4[_characters.Length][];
@@ -206,6 +214,11 @@ void main() {
             if (character.WeaponModel != null)
                 UploadSkinnedModel(character.WeaponModel);
         }
+
+        if (_officeDoorNorthLeaf != null) UploadSkinnedModel(_officeDoorNorthLeaf);
+        if (_officeDoorSouthLeaf != null) UploadSkinnedModel(_officeDoorSouthLeaf);
+        if (_officeKeypadLedLocked != null) UploadSkinnedModel(_officeKeypadLedLocked);
+        if (_officeKeypadLedUnlocked != null) UploadSkinnedModel(_officeKeypadLedUnlocked);
 
         _onLoadingProgress?.Invoke(0.96f, "Uploading textures to GPU...");
         LoadTextures();
@@ -289,8 +302,8 @@ void main() {
             GLES20.GlDisableVertexAttribArray(_roomColorLocation);
         }
 
-        // 2. GLB lab props, animated characters, and live-attached weapons pass (GPU VBO + IBO)
-        if (_props.Length > 0 || _characters.Length > 0)
+        // 2. GLB lab props, animated office doors, animated characters, and live-attached weapons pass (GPU VBO + IBO)
+        if (_props.Length > 0 || _characters.Length > 0 || _officeDoorNorthLeaf != null)
         {
             GLES20.GlUseProgram(_skinProgram);
             GLES20.GlUniformMatrix4fv(_skinViewProjectionLocation, 1, false, _viewProjection, 0);
@@ -303,6 +316,7 @@ void main() {
             GLES20.GlEnableVertexAttribArray(_skinWeightsLocation);
 
             DrawPropsPass(transparent: false);
+            DrawOfficeDoorPass(snapshot);
             DrawSkinnedPass(transparent: false);
 
             GLES20.GlEnable(GLES20.GlBlend);
@@ -341,6 +355,35 @@ void main() {
             CopyMatrix(prop.WorldTransform, _modelMatrixFloats, 0);
             GLES20.GlUniformMatrix4fv(_skinModelLocation, 1, false, _modelMatrixFloats, 0);
             DrawGpuSkinnedModel(gpuModel, transparent);
+        }
+    }
+
+    private void DrawOfficeDoorPass(LaboratorySnapshot snapshot)
+    {
+        if (_officeDoorNorthLeaf == null && _officeDoorSouthLeaf == null && _officeKeypadLedLocked == null)
+            return;
+
+        GLES20.GlUniformMatrix4fv(_skinBonesLocation, 1, false, _identityBoneFloats, 0);
+        LaboratoryScene.ComputeOfficeDoorTransforms(snapshot, out var northWorld, out var southWorld);
+
+        if (_officeDoorNorthLeaf != null && _gpuModels.TryGetValue(_officeDoorNorthLeaf, out var northGpu))
+        {
+            CopyMatrix(northWorld, _modelMatrixFloats, 0);
+            GLES20.GlUniformMatrix4fv(_skinModelLocation, 1, false, _modelMatrixFloats, 0);
+            DrawGpuSkinnedModel(northGpu, transparent: false);
+        }
+        if (_officeDoorSouthLeaf != null && _gpuModels.TryGetValue(_officeDoorSouthLeaf, out var southGpu))
+        {
+            CopyMatrix(southWorld, _modelMatrixFloats, 0);
+            GLES20.GlUniformMatrix4fv(_skinModelLocation, 1, false, _modelMatrixFloats, 0);
+            DrawGpuSkinnedModel(southGpu, transparent: false);
+        }
+
+        var ledModel = snapshot.IsOfficeDoorUnlocked ? _officeKeypadLedUnlocked : _officeKeypadLedLocked;
+        if (ledModel != null && _gpuModels.TryGetValue(ledModel, out var ledGpu))
+        {
+            GLES20.GlUniformMatrix4fv(_skinModelLocation, 1, false, _identityBoneFloats, 0);
+            DrawGpuSkinnedModel(ledGpu, transparent: false);
         }
     }
 

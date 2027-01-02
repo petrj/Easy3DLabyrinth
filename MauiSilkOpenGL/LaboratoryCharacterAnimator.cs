@@ -349,6 +349,7 @@ internal sealed class LaboratoryCharacterAnimator
         // Match the soldier's natural stride cadence (~1.55 m per full 2-step cycle).
         var phase = playerSnapshot.WalkDistance * (MathF.Tau / 1.55f);
         var crouchWeight = SmoothStep(playerSnapshot.CrouchBlend);
+        var runWeight = SmoothStep(playerSnapshot.RunBlend) * (1f - crouchWeight);
         var zoomWeight = SmoothStep(playerSnapshot.ZoomBlend);
 
         characterWorldTransform = Matrix4x4.CreateRotationY(yawRadians)
@@ -361,6 +362,7 @@ internal sealed class LaboratoryCharacterAnimator
                 phase,
                 _playerStrideBlend,
                 crouchWeight,
+                runWeight,
                 zoomWeight,
                 playerSnapshot.Pitch,
                 elapsedSeconds,
@@ -378,6 +380,7 @@ internal sealed class LaboratoryCharacterAnimator
         float phase,
         float strideWeight,
         float crouchWeight,
+        float runWeight,
         float zoomWeight,
         float pitchDegrees,
         float elapsedSeconds,
@@ -387,14 +390,21 @@ internal sealed class LaboratoryCharacterAnimator
         var sinP = MathF.Sin(phase);
         var cosP = MathF.Cos(phase);
         var cos2P = MathF.Cos(2f * phase);
-        var glance = MathF.Sin(elapsedSeconds * 0.65f + phaseOffset * 1.7f) * (1f - zoomWeight);
+        var glance = MathF.Sin(elapsedSeconds * 0.65f + phaseOffset * 1.7f) * (1f - zoomWeight) * (1f - runWeight * strideWeight);
         var breathe = MathF.Sin(elapsedSeconds * 1.8f + phaseOffset);
+        var activeRunWeight = runWeight * strideWeight;
 
         for (var i = 0; i < bones.Length; i++)
         {
             var bone = bones[i];
             var local = bone.RestLocal;
             var standRot = GetWalkBoneRotation(bone.Name, sinP, cosP, strideWeight, glance, breathe, hasWeapon: false);
+            if (activeRunWeight > 1e-4f)
+            {
+                var runRot = GetRunBoneRotation(bone.Name, sinP, cosP, strideWeight, breathe);
+                standRot = Quaternion.Slerp(standRot, runRot, activeRunWeight);
+            }
+
             var rotation = crouchWeight > 1e-4f
                 ? Quaternion.Slerp(standRot, GetCrouchBoneRotation(bone.Name, sinP, cosP, strideWeight, breathe), crouchWeight)
                 : standRot;
@@ -409,8 +419,9 @@ internal sealed class LaboratoryCharacterAnimator
 
             if (string.Equals(bone.Name, "pelvis", StringComparison.Ordinal))
             {
-                var bob = Lerp(0.022f, 0.014f, crouchWeight) * cos2P * strideWeight;
-                local.M42 += bob - 0.382f * crouchWeight;
+                var standBob = Lerp(0.022f, 0.044f, activeRunWeight);
+                var bob = Lerp(standBob, 0.014f, crouchWeight) * cos2P * strideWeight;
+                local.M42 += bob - 0.382f * crouchWeight - 0.035f * activeRunWeight;
             }
 
             var world = bone.ParentIndex < 0 ? local : local * _animatedWorld[bone.ParentIndex];
@@ -420,6 +431,37 @@ internal sealed class LaboratoryCharacterAnimator
 
         for (var i = bones.Length; i < skinMatrices.Length; i++)
             skinMatrices[i] = Matrix4x4.Identity;
+    }
+
+    private static Quaternion GetRunBoneRotation(
+        string boneName,
+        float sinP,
+        float cosP,
+        float stride,
+        float breathe)
+    {
+        return boneName switch
+        {
+            "pelvis" => RotY(-10f * sinP * stride) * RotZ(3.5f * sinP * stride),
+            "thigh_l" => RotX(-46f * sinP * stride - 6f) * RotZ(-3f),
+            "thigh_r" => RotX(46f * sinP * stride - 6f) * RotZ(3f),
+            "calf_l" => RotX((14f + 68f * MathF.Max(0f, cosP) + 26f * MathF.Max(0f, -sinP)) * stride),
+            "calf_r" => RotX((14f + 68f * MathF.Max(0f, -cosP) + 26f * MathF.Max(0f, sinP)) * stride),
+            "foot_l" => RotX((-16f * sinP + 16f * MathF.Max(0f, -sinP)) * stride),
+            "foot_r" => RotX((16f * sinP + 16f * MathF.Max(0f, sinP)) * stride),
+            "spine_01" => RotY(5f * sinP * stride) * RotX(7f - 0.6f * breathe),
+            "spine_02" => RotY(4f * sinP * stride) * RotX(6f - 0.4f * breathe),
+            "spine_03" => RotY(3f * sinP * stride) * RotX(4f),
+            "neck_01" => RotX(-7f),
+            "head" => RotX(-10f + 0.8f * breathe),
+            "upperarm_l" => RotZ(-28f) * RotX(44f * sinP * stride - 4f),
+            "lowerarm_l" => RotX((-68f - 18f * MathF.Max(0f, -sinP)) * stride) * RotY(-14f) * RotZ(-8f),
+            "hand_l" => RotZ(-8f),
+            "upperarm_r" => RotZ(28f) * RotX(-44f * sinP * stride - 4f),
+            "lowerarm_r" => RotX((-68f - 18f * MathF.Max(0f, sinP)) * stride) * RotY(14f) * RotZ(8f),
+            "hand_r" => RotZ(8f),
+            _ => Quaternion.Identity
+        };
     }
 
     private static Quaternion GetInspectZoomBoneRotation(

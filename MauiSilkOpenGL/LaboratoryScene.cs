@@ -60,11 +60,17 @@ public sealed class LaboratoryModel
     private double _lastMoveSeconds = -10.0;
     private bool _isCrouching;
     private float _crouchBlend;
+    private bool _isRunToggled;
+    private bool _isRunHeld;
+    private float _runBlend;
     private float _zoomTarget;
     private float _zoomBlend;
+    private bool _isOfficeDoorUnlocked;
+    private float _officeDoorOpenBlend;
     private double _lastPoseSampleSeconds;
 
     private const float ZoomStep = 0.20f;
+    public const string OfficeDoorCode = "1234";
 
     public LaboratoryModel() => Reset();
 
@@ -74,6 +80,50 @@ public sealed class LaboratoryModel
         {
             lock (_sync)
                 return _isCrouching;
+        }
+    }
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_sync)
+                return (_isRunToggled || _isRunHeld) && !_isCrouching;
+        }
+    }
+
+    public bool IsOfficeDoorUnlocked
+    {
+        get
+        {
+            lock (_sync)
+                return _isOfficeDoorUnlocked;
+        }
+    }
+
+    public bool IsNearOfficeKeypad
+    {
+        get
+        {
+            lock (_sync)
+                return IsNearOfficeKeypadLocked();
+        }
+    }
+
+    public bool TryUnlockOfficeDoor(string? code)
+    {
+        var trimmed = code?.Trim();
+        lock (_sync)
+        {
+            UpdatePoseBlendsLocked();
+            if (_isOfficeDoorUnlocked)
+                return true;
+
+            if (!string.Equals(trimmed, OfficeDoorCode, StringComparison.Ordinal))
+                return false;
+
+            _isOfficeDoorUnlocked = true;
+            return true;
         }
     }
 
@@ -119,7 +169,30 @@ public sealed class LaboratoryModel
         {
             UpdatePoseBlendsLocked();
             _isCrouching = !_isCrouching;
+            if (_isCrouching)
+                _isRunToggled = false;
             return _isCrouching;
+        }
+    }
+
+    public bool ToggleRun()
+    {
+        lock (_sync)
+        {
+            UpdatePoseBlendsLocked();
+            _isRunToggled = !_isRunToggled;
+            if (_isRunToggled)
+                _isCrouching = false;
+            return _isRunToggled;
+        }
+    }
+
+    public void SetRunHeld(bool held)
+    {
+        lock (_sync)
+        {
+            UpdatePoseBlendsLocked();
+            _isRunHeld = held;
         }
     }
 
@@ -163,6 +236,8 @@ public sealed class LaboratoryModel
         {
             UpdatePoseBlendsLocked();
             var isMoving = IsMovingLocked();
+            var nearKeypad = IsNearOfficeKeypadLocked();
+            var isRunning = (_isRunToggled || _isRunHeld) && !_isCrouching;
             return new LaboratorySnapshot(
                 _position,
                 _yaw,
@@ -172,7 +247,12 @@ public sealed class LaboratoryModel
                 _crouchBlend,
                 _isCrouching,
                 _zoomBlend,
-                _zoomTarget);
+                _zoomTarget,
+                _isOfficeDoorUnlocked,
+                _officeDoorOpenBlend,
+                nearKeypad,
+                _runBlend,
+                isRunning);
         }
     }
 
@@ -187,8 +267,13 @@ public sealed class LaboratoryModel
             _lastMoveSeconds = -10.0;
             _isCrouching = false;
             _crouchBlend = 0f;
+            _isRunToggled = false;
+            _isRunHeld = false;
+            _runBlend = 0f;
             _zoomTarget = 0f;
             _zoomBlend = 0f;
+            _isOfficeDoorUnlocked = false;
+            _officeDoorOpenBlend = 0f;
             _lastPoseSampleSeconds = _movementClock.Elapsed.TotalSeconds;
         }
     }
@@ -198,7 +283,7 @@ public sealed class LaboratoryModel
         lock (_sync)
         {
             UpdatePoseBlendsLocked();
-            var speed = WalkSpeed * (1f - 0.44f * _crouchBlend);
+            var speed = WalkSpeed * (1f - 0.44f * _crouchBlend) * (1f + 0.85f * _runBlend);
             var yaw = _yaw * (MathF.PI / 180f);
             TryMove(new Vector2(MathF.Sin(yaw), MathF.Cos(yaw)) * amount * speed);
         }
@@ -209,7 +294,7 @@ public sealed class LaboratoryModel
         lock (_sync)
         {
             UpdatePoseBlendsLocked();
-            var speed = WalkSpeed * (1f - 0.44f * _crouchBlend);
+            var speed = WalkSpeed * (1f - 0.44f * _crouchBlend) * (1f + 0.85f * _runBlend);
             var yaw = _yaw * (MathF.PI / 180f);
             TryMove(new Vector2(MathF.Cos(yaw), -MathF.Sin(yaw)) * amount * speed);
         }
@@ -217,6 +302,12 @@ public sealed class LaboratoryModel
 
     private bool IsMovingLocked() =>
         _movementClock.Elapsed.TotalSeconds - _lastMoveSeconds < 0.18;
+
+    private bool IsNearOfficeKeypadLocked() =>
+        _position.X >= RoomHalfSize - 2.6f &&
+        _position.X <= RoomHalfSize + 0.1f &&
+        _position.Y >= 2.1f &&
+        _position.Y <= 6.3f;
 
     private void UpdatePoseBlendsLocked()
     {
@@ -231,11 +322,25 @@ public sealed class LaboratoryModel
         else if (_crouchBlend > crouchTarget)
             _crouchBlend = MathF.Max(crouchTarget, _crouchBlend - dt * crouchTransitionSpeed);
 
+        var runTarget = (_isRunToggled || _isRunHeld) && !_isCrouching ? 1f : 0f;
+        const float runTransitionSpeed = 6.5f;
+        if (_runBlend < runTarget)
+            _runBlend = MathF.Min(runTarget, _runBlend + dt * runTransitionSpeed);
+        else if (_runBlend > runTarget)
+            _runBlend = MathF.Max(runTarget, _runBlend - dt * runTransitionSpeed);
+
         const float zoomTransitionSpeed = 4.2f; // smooth inspect lean & camera zoom
         if (_zoomBlend < _zoomTarget)
             _zoomBlend = MathF.Min(_zoomTarget, _zoomBlend + dt * zoomTransitionSpeed);
         else if (_zoomBlend > _zoomTarget)
             _zoomBlend = MathF.Max(_zoomTarget, _zoomBlend - dt * zoomTransitionSpeed);
+
+        var doorTarget = _isOfficeDoorUnlocked ? 1f : 0f;
+        const float doorTransitionSpeed = 1.35f; // ~0.74s smooth executive door swing
+        if (_officeDoorOpenBlend < doorTarget)
+            _officeDoorOpenBlend = MathF.Min(doorTarget, _officeDoorOpenBlend + dt * doorTransitionSpeed);
+        else if (_officeDoorOpenBlend > doorTarget)
+            _officeDoorOpenBlend = MathF.Max(doorTarget, _officeDoorOpenBlend - dt * doorTransitionSpeed);
     }
 
     public void Rotate(float degrees)
@@ -264,13 +369,13 @@ public sealed class LaboratoryModel
         var moved = Vector2.Distance(start, _position);
         if (moved > 1e-4f)
         {
-            _walkDistance += moved * (1f + 0.35f * _crouchBlend);
+            _walkDistance += moved * (1f + 0.35f * _crouchBlend - 0.18f * _runBlend);
             _lastMoveSeconds = _movementClock.Elapsed.TotalSeconds;
             _zoomTarget = 0f;
         }
     }
 
-    private static bool CanOccupy(Vector2 position)
+    private bool CanOccupy(Vector2 position)
     {
         var inLab = position.X - PlayerRadius >= -RoomHalfSize + 0.08f &&
                     position.X + PlayerRadius <= RoomHalfSize - 0.08f &&
@@ -278,12 +383,14 @@ public sealed class LaboratoryModel
                     (position.Y + PlayerRadius <= RoomHalfSize - 0.08f ||
                      MathF.Abs(position.X) + PlayerRadius <= DoorHalfWidth);
 
+        var officeDoorOpen = _isOfficeDoorUnlocked && _officeDoorOpenBlend > 0.65f;
         var inBossOffice = position.X - PlayerRadius >= BossOfficeMinX + 0.08f &&
                            position.X + PlayerRadius <= BossOfficeMaxX - 0.08f &&
                            position.Y - PlayerRadius >= BossOfficeMinZ + 0.08f &&
                            position.Y + PlayerRadius <= BossOfficeMaxZ - 0.08f;
 
-        var inBossDoorway = position.X >= RoomHalfSize - 0.08f - PlayerRadius &&
+        var inBossDoorway = officeDoorOpen &&
+                            position.X >= RoomHalfSize - 0.08f - PlayerRadius &&
                             position.X <= BossOfficeMinX + 0.08f + PlayerRadius &&
                             position.Y - PlayerRadius >= BossDoorMinZ + 0.06f &&
                             position.Y + PlayerRadius <= BossDoorMaxZ - 0.06f;
@@ -316,7 +423,12 @@ public readonly record struct LaboratorySnapshot(
     float CrouchBlend = 0f,
     bool IsCrouching = false,
     float ZoomBlend = 0f,
-    float ZoomTarget = 0f);
+    float ZoomTarget = 0f,
+    bool IsOfficeDoorUnlocked = false,
+    float OfficeDoorOpenBlend = 0f,
+    bool NearOfficeKeypad = false,
+    float RunBlend = 0f,
+    bool IsRunning = false);
 
 internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount, bool Transparent = false);
 
@@ -332,7 +444,11 @@ internal sealed record LaboratorySceneData(
     LaboratoryCharacterInstance[] Characters,
     LaboratoryCharacterTexture[] AssetTextures,
     bool HasPlayerCharacter,
-    LaboratoryCharacterTexture[]? RoomTextures = null);
+    LaboratoryCharacterTexture[]? RoomTextures = null,
+    LaboratorySkinnedModel? OfficeDoorNorthLeaf = null,
+    LaboratorySkinnedModel? OfficeDoorSouthLeaf = null,
+    LaboratorySkinnedModel? OfficeKeypadLedLocked = null,
+    LaboratorySkinnedModel? OfficeKeypadLedUnlocked = null);
 
 internal static class LaboratoryScene
 {
@@ -386,6 +502,22 @@ internal static class LaboratoryScene
     private const float MaxCharacterRowSpan = 13.0f;
     private static readonly float[] CharacterRowZ = [0f, -1.7f, -5.0f, -6.8f, -8.6f, 2.0f, 7.0f, 8.8f];
 
+    internal static void ComputeOfficeDoorTransforms(
+        LaboratorySnapshot snapshot,
+        out Matrix4x4 northLeafWorld,
+        out Matrix4x4 southLeafWorld)
+    {
+        var openT = Math.Clamp(snapshot.OfficeDoorOpenBlend, 0f, 1f);
+        openT = openT * openT * (3f - 2f * openT);
+        var swingRadians = openT * (95f * MathF.PI / 180f);
+        var doorCenterX = RoomHalfSize + BossOfficeWallThickness * 0.5f;
+
+        northLeafWorld = Matrix4x4.CreateRotationY(swingRadians)
+            * Matrix4x4.CreateTranslation(doorCenterX, 0f, BossDoorMinZ + 0.02f);
+        southLeafWorld = Matrix4x4.CreateRotationY(-swingRadians)
+            * Matrix4x4.CreateTranslation(doorCenterX, 0f, BossDoorMaxZ - 0.02f);
+    }
+
     internal static bool ShouldHidePlayerCharacter(LaboratorySnapshot snapshot) =>
         snapshot.ZoomBlend >= InspectHidePlayerThreshold;
 
@@ -423,12 +555,13 @@ internal static class LaboratoryScene
         var headForwardOffset = Lerp(InspectStandHeadForwardOffset, InspectCrouchHeadForwardOffset, crouchT) * zoomT;
         var headVerticalOffset = Lerp(InspectStandHeadVerticalOffset, InspectCrouchHeadVerticalOffset, crouchT) * zoomT;
 
+        var bossDoorPassable = snapshot.OfficeDoorOpenBlend > 0.5f;
         if (!thirdPerson)
         {
             var eyeHeight = Lerp(PlayerEyeHeight, PlayerCrouchEyeHeight, crouchT) + headVerticalOffset;
             var originFp = new Vector3(snapshot.Position.X, eyeHeight, snapshot.Position.Y);
             var desiredFp = originFp + flatForward * (headForwardOffset + ThirdPersonInspectForwardBeyondHead * zoomT);
-            camera = ClampCameraRayToRoom(originFp, desiredFp, wallMargin: 0.14f, minT: 0f);
+            camera = ClampCameraRayToRoom(originFp, desiredFp, wallMargin: 0.14f, minT: 0f, bossDoorPassable);
             target = camera + forward;
             return;
         }
@@ -462,13 +595,13 @@ internal static class LaboratoryScene
 
         var wallMargin = Lerp(0.35f, 0.14f, zoomT);
         var minT = cameraDistance > 0.25f ? 0.22f : 0f;
-        camera = ClampCameraRayToRoom(origin, desiredCamera, wallMargin, minT);
+        camera = ClampCameraRayToRoom(origin, desiredCamera, wallMargin, minT, bossDoorPassable);
 
         var aimOrigin = Vector3.Lerp(pivot, camera, zoomT);
         target = aimOrigin + forward * 7.0f;
     }
 
-    private static Vector3 ClampCameraRayToRoom(Vector3 origin, Vector3 desiredCamera, float wallMargin, float minT)
+    private static Vector3 ClampCameraRayToRoom(Vector3 origin, Vector3 desiredCamera, float wallMargin, float minT, bool bossDoorPassable)
     {
         var ray = desiredCamera - origin;
         var maxT = 1.0f;
@@ -498,21 +631,24 @@ internal static class LaboratoryScene
                 ? ServerRoomMaxZ - wallMargin
                 : RoomHalfSize - wallMargin;
 
-        // Allow the camera ray to pass cleanly through the Boss's Office and Server Room doorways without snagging.
+        // Allow the camera ray to pass cleanly through open doorways without snagging.
         if (MathF.Abs(ray.X) > 1e-4f)
         {
-            var tBossDoor = (RoomHalfSize + BossOfficeWallThickness * 0.5f - origin.X) / ray.X;
-            if (tBossDoor > 0f && tBossDoor < 1f)
+            if (bossDoorPassable)
             {
-                var doorCross = origin + ray * tBossDoor;
-                if (doorCross.Z >= BossDoorMinZ + 0.22f &&
-                    doorCross.Z <= BossDoorMaxZ - 0.22f &&
-                    doorCross.Y <= BossDoorHeight - 0.15f)
+                var tBossDoor = (RoomHalfSize + BossOfficeWallThickness * 0.5f - origin.X) / ray.X;
+                if (tBossDoor > 0f && tBossDoor < 1f)
                 {
-                    if (inBossOffice)
-                        minX = -RoomHalfSize + wallMargin;
-                    else
-                        maxX = BossOfficeMaxX - wallMargin;
+                    var doorCross = origin + ray * tBossDoor;
+                    if (doorCross.Z >= BossDoorMinZ + 0.22f &&
+                        doorCross.Z <= BossDoorMaxZ - 0.22f &&
+                        doorCross.Y <= BossDoorHeight - 0.15f)
+                    {
+                        if (inBossOffice)
+                            minX = -RoomHalfSize + wallMargin;
+                        else
+                            maxX = BossOfficeMaxX - wallMargin;
+                    }
                 }
             }
 
@@ -740,7 +876,23 @@ internal static class LaboratoryScene
                 Role: role);
         }
 
-        return new LaboratorySceneData(vertices.ToArray(), batches.ToArray(), props, characters, assetTextures, hasPlayerCharacter, roomTextures);
+        var officeDoorNorthLeaf = CreateOfficeDoorLeafModel(isNorthLeaf: true);
+        var officeDoorSouthLeaf = CreateOfficeDoorLeafModel(isNorthLeaf: false);
+        var officeKeypadLedLocked = CreateKeypadLedModel(unlocked: false);
+        var officeKeypadLedUnlocked = CreateKeypadLedModel(unlocked: true);
+
+        return new LaboratorySceneData(
+            vertices.ToArray(),
+            batches.ToArray(),
+            props,
+            characters,
+            assetTextures,
+            hasPlayerCharacter,
+            roomTextures,
+            officeDoorNorthLeaf,
+            officeDoorSouthLeaf,
+            officeKeypadLedLocked,
+            officeKeypadLedUnlocked);
     }
 
     public static LaboratoryMesh CreateMesh()
@@ -1045,11 +1197,10 @@ internal static class LaboratoryScene
             new Vector3(x, 0f, BossDoorMinZ), new Vector3(x, 0f, -RoomHalfSize),
             0f, RoomHeight, labRightTint, uStart: (RoomHalfSize - BossDoorMinZ) / 4f);
 
-        // Executive dark-walnut / brushed-bronze doorframe and open hinged door into the Boss's Office.
+        // Executive dark-walnut / brushed-bronze doorframe into the Boss's Office.
         var doorCenterX = RoomHalfSize + BossOfficeWallThickness * 0.5f;
         var frameColor = new Vector4(0.24f, 0.17f, 0.13f, 1f);
         var brassColor = new Vector4(0.76f, 0.64f, 0.36f, 1f);
-        var doorPanelColor = new Vector4(0.34f, 0.22f, 0.15f, 1f);
 
         // Door jambs & header
         AddLitBox(vertices, batches, new Vector3(doorCenterX, BossDoorHeight * 0.5f, BossDoorMinZ - 0.06f), new Vector3(0.26f, BossDoorHeight, 0.14f), frameColor);
@@ -1059,12 +1210,10 @@ internal static class LaboratoryScene
         AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.04f, BossDoorHeight + 0.30f, (BossDoorMinZ + BossDoorMaxZ) * 0.5f), new Vector3(0.04f, 0.14f, 0.72f), frameColor);
         AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.065f, BossDoorHeight + 0.30f, (BossDoorMinZ + BossDoorMaxZ) * 0.5f), new Vector3(0.02f, 0.08f, 0.58f), brassColor);
 
-        // Open executive door panel swung cleanly into the Boss's Office (hinged at Z = BossDoorMinZ)
-        AddLitBox(vertices, batches, new Vector3(BossOfficeMinX + 0.70f, (BossDoorHeight - 0.04f) * 0.5f, BossDoorMinZ + 0.07f), new Vector3(1.36f, BossDoorHeight - 0.04f, 0.09f), doorPanelColor);
-        AddLitBox(vertices, batches, new Vector3(BossOfficeMinX + 1.24f, 1.06f, BossDoorMinZ + 0.14f), new Vector3(0.16f, 0.04f, 0.06f), brassColor);
-        AddLitBox(vertices, batches, new Vector3(BossOfficeMinX + 1.24f, 1.06f, BossDoorMinZ), new Vector3(0.16f, 0.04f, 0.06f), brassColor);
+        // Wall-mounted electronic security numpad on the lab side immediately north of the Office door
+        AddOfficeSecurityKeypad(vertices, batches);
 
-        // Framed observation sidelight window beside the door with thin vertical mullion
+        // Framed observation sidelight window beside the door with closed opaque Venetian blinds
         var winCenterZ = (BossWindowMinZ + BossWindowMaxZ) * 0.5f;
         var winWidth = BossWindowMaxZ - BossWindowMinZ;
         var winHeight = BossWindowMaxY - BossWindowMinY;
@@ -1073,6 +1222,252 @@ internal static class LaboratoryScene
         AddLitBox(vertices, batches, new Vector3(doorCenterX, (BossWindowMinY + BossWindowMaxY) * 0.5f, BossWindowMinZ - 0.03f), new Vector3(0.24f, winHeight, 0.08f), frameColor);
         AddLitBox(vertices, batches, new Vector3(doorCenterX, (BossWindowMinY + BossWindowMaxY) * 0.5f, BossWindowMaxZ + 0.03f), new Vector3(0.24f, winHeight, 0.08f), frameColor);
         AddLitBox(vertices, batches, new Vector3(doorCenterX, (BossWindowMinY + BossWindowMaxY) * 0.5f, winCenterZ), new Vector3(0.08f, winHeight, 0.05f), frameColor);
+
+        AddWindowVenetianBlinds(vertices, batches, doorCenterX, BossWindowMinY + 0.01f, BossWindowMaxY - 0.01f, BossWindowMinZ + 0.02f, BossWindowMaxZ - 0.02f);
+    }
+
+    private static void AddOfficeSecurityKeypad(List<float> vertices, List<LaboratoryMeshBatch> batches)
+    {
+        const float keypadZ = 3.56f;
+        const float keypadY = 1.32f;
+        var mountColor = new Vector4(0.11f, 0.14f, 0.18f, 1f);
+        var bodyColor = new Vector4(0.20f, 0.24f, 0.30f, 1f);
+        var screenColor = new Vector4(0.06f, 0.19f, 0.24f, 1f);
+        var keyColor = new Vector4(0.76f, 0.80f, 0.85f, 1f);
+        var cancelKeyColor = new Vector4(0.78f, 0.28f, 0.26f, 1f);
+        var enterKeyColor = new Vector4(0.24f, 0.72f, 0.42f, 1f);
+
+        // Wall mounting plate & main housing
+        AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.012f, keypadY, keypadZ), new Vector3(0.024f, 0.34f, 0.22f), mountColor);
+        AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.032f, keypadY, keypadZ), new Vector3(0.024f, 0.30f, 0.18f), bodyColor);
+        // Recessed LCD readout
+        AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.046f, keypadY + 0.088f, keypadZ), new Vector3(0.008f, 0.048f, 0.135f), screenColor);
+
+        // 3x4 tactile numeric keypad grid (1-9, *, 0, #)
+        for (var row = 0; row < 4; row++)
+        for (var col = 0; col < 3; col++)
+        {
+            var ky = keypadY + 0.026f - row * 0.044f;
+            var kz = keypadZ - 0.045f + col * 0.045f;
+            var color = row == 3 && col == 0
+                ? cancelKeyColor
+                : row == 3 && col == 2
+                    ? enterKeyColor
+                    : keyColor;
+            AddLitBox(vertices, batches, new Vector3(RoomHalfSize - 0.048f, ky, kz), new Vector3(0.012f, 0.030f, 0.030f), color);
+        }
+    }
+
+    private static void AddWindowVenetianBlinds(
+        List<float> vertices,
+        List<LaboratoryMeshBatch> batches,
+        float centerX,
+        float minY,
+        float maxY,
+        float minZ,
+        float maxZ)
+    {
+        var width = maxZ - minZ;
+        var height = maxY - minY;
+        var centerZ = (minZ + maxZ) * 0.5f;
+        var centerY = (minY + maxY) * 0.5f;
+
+        var opaqueBacking = new Vector4(0.28f, 0.27f, 0.25f, 1f);
+        var railColor = new Vector4(0.84f, 0.82f, 0.77f, 1f);
+        var slatLight = new Vector4(0.88f, 0.86f, 0.80f, 1f);
+        var slatShade = new Vector4(0.74f, 0.72f, 0.67f, 1f);
+        var cordColor = new Vector4(0.50f, 0.49f, 0.46f, 1f);
+
+        // Full opaque privacy backing inside the blind so the user cannot peek into the office at any angle.
+        AddLitBox(vertices, batches, new Vector3(centerX, centerY, centerZ), new Vector3(0.016f, height, width), opaqueBacking);
+
+        // Top headrail and bottom weighted rail
+        AddLitBox(vertices, batches, new Vector3(centerX, maxY - 0.025f, centerZ), new Vector3(0.068f, 0.052f, width), railColor);
+        AddLitBox(vertices, batches, new Vector3(centerX, minY + 0.016f, centerZ), new Vector3(0.056f, 0.032f, width), railColor);
+
+        // Overlapping horizontal Venetian blind slats across both sides of the window
+        const int slatCount = 22;
+        var startY = minY + 0.048f;
+        var endY = maxY - 0.062f;
+        for (var i = 0; i < slatCount; i++)
+        {
+            var t = slatCount > 1 ? (float)i / (slatCount - 1) : 0.5f;
+            var sy = Lerp(startY, endY, t);
+            var color = (i & 1) == 0 ? slatLight : slatShade;
+            AddLitBox(vertices, batches, new Vector3(centerX, sy, centerZ), new Vector3(0.046f, 0.036f, width - 0.01f), color);
+        }
+
+        // Vertical ladder cords
+        foreach (var frac in new[] { 0.14f, 0.38f, 0.62f, 0.86f })
+        {
+            var cz = Lerp(minZ, maxZ, frac);
+            AddLitBox(vertices, batches, new Vector3(centerX, centerY, cz), new Vector3(0.052f, height - 0.06f, 0.010f), cordColor);
+        }
+    }
+
+    private static LaboratorySkinnedModel CreateOfficeDoorLeafModel(bool isNorthLeaf)
+    {
+        var boxes = new List<(Vector3 Center, Vector3 Size, Vector3 Color, Vector3 Emissive)>();
+        var dir = isNorthLeaf ? 1f : -1f;
+        const float leafWidth = 0.98f;
+        const float leafHeight = BossDoorHeight - 0.03f;
+        const float leafThickness = 0.082f;
+        const float stileWidth = 0.15f;
+        const float windowMinY = 1.24f;
+        const float windowMaxY = 2.26f;
+
+        var walnut = new Vector3(0.34f, 0.22f, 0.15f);
+        var walnutTrim = new Vector3(0.26f, 0.17f, 0.12f);
+        var walnutPanel = new Vector3(0.30f, 0.19f, 0.13f);
+        var brass = new Vector3(0.80f, 0.68f, 0.38f);
+        var blindBacking = new Vector3(0.28f, 0.27f, 0.25f);
+        var blindRail = new Vector3(0.84f, 0.82f, 0.77f);
+        var blindSlatA = new Vector3(0.89f, 0.87f, 0.81f);
+        var blindSlatB = new Vector3(0.75f, 0.73f, 0.68f);
+        var blindCord = new Vector3(0.50f, 0.49f, 0.46f);
+
+        float SpanCenter(float a, float b) => dir * ((a + b) * 0.5f);
+
+        // Lower solid executive walnut section (y = 0 .. windowMinY) + decorative recessed molding
+        boxes.Add((new Vector3(0f, windowMinY * 0.5f, SpanCenter(0f, leafWidth)), new Vector3(leafThickness, windowMinY, leafWidth), walnut, Vector3.Zero));
+        boxes.Add((new Vector3(0f, 0.62f, SpanCenter(0.14f, leafWidth - 0.14f)), new Vector3(leafThickness + 0.014f, 0.86f, leafWidth - 0.28f), walnutPanel, Vector3.Zero));
+
+        // Left/right vertical stiles and top rail around the upper Venetian-blind vision panel
+        boxes.Add((new Vector3(0f, (windowMinY + leafHeight) * 0.5f, SpanCenter(0f, stileWidth)), new Vector3(leafThickness, leafHeight - windowMinY, stileWidth), walnut, Vector3.Zero));
+        boxes.Add((new Vector3(0f, (windowMinY + leafHeight) * 0.5f, SpanCenter(leafWidth - stileWidth, leafWidth)), new Vector3(leafThickness, leafHeight - windowMinY, stileWidth), walnut, Vector3.Zero));
+        boxes.Add((new Vector3(0f, (windowMaxY + leafHeight) * 0.5f, SpanCenter(stileWidth, leafWidth - stileWidth)), new Vector3(leafThickness, leafHeight - windowMaxY, leafWidth - stileWidth * 2f), walnut, Vector3.Zero));
+
+        // Dark trim molding bordering the door blind cutout
+        var winCenterZ = SpanCenter(stileWidth, leafWidth - stileWidth);
+        var winWidth = leafWidth - stileWidth * 2f;
+        var winHeight = windowMaxY - windowMinY;
+        var winCenterY = (windowMinY + windowMaxY) * 0.5f;
+        boxes.Add((new Vector3(0f, windowMinY + 0.015f, winCenterZ), new Vector3(leafThickness + 0.012f, 0.030f, winWidth), walnutTrim, Vector3.Zero));
+        boxes.Add((new Vector3(0f, windowMaxY - 0.015f, winCenterZ), new Vector3(leafThickness + 0.012f, 0.030f, winWidth), walnutTrim, Vector3.Zero));
+
+        // Closed opaque Venetian blinds mounted inside the upper door vision panel
+        boxes.Add((new Vector3(0f, winCenterY, winCenterZ), new Vector3(0.018f, winHeight - 0.03f, winWidth), blindBacking, Vector3.Zero));
+        boxes.Add((new Vector3(0f, windowMaxY - 0.045f, winCenterZ), new Vector3(0.064f, 0.042f, winWidth - 0.01f), blindRail, Vector3.Zero));
+        boxes.Add((new Vector3(0f, windowMinY + 0.038f, winCenterZ), new Vector3(0.056f, 0.028f, winWidth - 0.01f), blindRail, Vector3.Zero));
+
+        const int doorSlatCount = 18;
+        var slatMinY = windowMinY + 0.064f;
+        var slatMaxY = windowMaxY - 0.078f;
+        for (var i = 0; i < doorSlatCount; i++)
+        {
+            var t = (float)i / (doorSlatCount - 1);
+            var sy = Lerp(slatMinY, slatMaxY, t);
+            var slatColor = (i & 1) == 0 ? blindSlatA : blindSlatB;
+            boxes.Add((new Vector3(0f, sy, winCenterZ), new Vector3(0.048f, 0.034f, winWidth - 0.015f), slatColor, Vector3.Zero));
+        }
+
+        // Vertical ladder cords on the door blind
+        foreach (var frac in new[] { 0.28f, 0.72f })
+        {
+            var cz = dir * Lerp(stileWidth, leafWidth - stileWidth, frac);
+            boxes.Add((new Vector3(0f, winCenterY, cz), new Vector3(0.054f, winHeight - 0.08f, 0.010f), blindCord, Vector3.Zero));
+        }
+
+        // Center astragal trim on the North leaf so the closed double-door seam has zero gap
+        if (isNorthLeaf)
+            boxes.Add((new Vector3(0f, leafHeight * 0.5f, leafWidth), new Vector3(leafThickness + 0.016f, leafHeight, 0.032f), walnutTrim, Vector3.Zero));
+
+        // Brushed-brass executive lever handles & lock escutcheons on both lab (-X) and office (+X) sides
+        var handleZ = dir * (leafWidth - 0.11f);
+        var leverZ = dir * (leafWidth - 0.16f);
+        boxes.Add((new Vector3(-leafThickness * 0.5f - 0.008f, 1.04f, handleZ), new Vector3(0.016f, 0.15f, 0.045f), brass, Vector3.Zero));
+        boxes.Add((new Vector3(leafThickness * 0.5f + 0.008f, 1.04f, handleZ), new Vector3(0.016f, 0.15f, 0.045f), brass, Vector3.Zero));
+        boxes.Add((new Vector3(-leafThickness * 0.5f - 0.045f, 1.06f, leverZ), new Vector3(0.030f, 0.028f, 0.14f), brass, Vector3.Zero));
+        boxes.Add((new Vector3(leafThickness * 0.5f + 0.045f, 1.06f, leverZ), new Vector3(0.030f, 0.028f, 0.14f), brass, Vector3.Zero));
+        boxes.Add((new Vector3(-leafThickness * 0.5f - 0.028f, 1.06f, handleZ), new Vector3(0.042f, 0.026f, 0.026f), brass, Vector3.Zero));
+        boxes.Add((new Vector3(leafThickness * 0.5f + 0.028f, 1.06f, handleZ), new Vector3(0.042f, 0.026f, 0.026f), brass, Vector3.Zero));
+
+        return BuildStaticBoxSkinnedModel(isNorthLeaf ? "office_door_north" : "office_door_south", boxes);
+    }
+
+    private static LaboratorySkinnedModel CreateKeypadLedModel(bool unlocked)
+    {
+        var color = unlocked ? new Vector3(0.18f, 0.96f, 0.44f) : new Vector3(0.96f, 0.20f, 0.20f);
+        var center = new Vector3(RoomHalfSize - 0.048f, 1.448f, 3.56f);
+        var size = new Vector3(0.012f, 0.016f, 0.115f);
+        return BuildStaticBoxSkinnedModel(
+            unlocked ? "office_keypad_led_unlocked" : "office_keypad_led_locked",
+            [(center, size, color, color)]);
+    }
+
+    private static LaboratorySkinnedModel BuildStaticBoxSkinnedModel(
+        string name,
+        IReadOnlyList<(Vector3 Center, Vector3 Size, Vector3 Color, Vector3 Emissive)> boxes)
+    {
+        var vertices = new List<float>(boxes.Count * 24 * LaboratoryCharacterModel.SkinnedFloatsPerVertex);
+        var indices = new List<ushort>(boxes.Count * 36);
+        var batches = new List<LaboratorySkinnedBatch>(boxes.Count);
+
+        static void AddFace(
+            List<float> verts,
+            List<ushort> inds,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 d,
+            Vector3 normal)
+        {
+            var baseIndex = (ushort)(verts.Count / LaboratoryCharacterModel.SkinnedFloatsPerVertex);
+            void Push(Vector3 p, float u, float v)
+            {
+                verts.Add(p.X); verts.Add(p.Y); verts.Add(p.Z);
+                verts.Add(normal.X); verts.Add(normal.Y); verts.Add(normal.Z);
+                verts.Add(u); verts.Add(v);
+                verts.Add(0f); verts.Add(0f); verts.Add(0f); verts.Add(0f);
+                verts.Add(1f); verts.Add(0f); verts.Add(0f); verts.Add(0f);
+            }
+
+            Push(a, 0f, 0f);
+            Push(b, 1f, 0f);
+            Push(c, 1f, 1f);
+            Push(d, 0f, 1f);
+
+            inds.Add(baseIndex);
+            inds.Add((ushort)(baseIndex + 1));
+            inds.Add((ushort)(baseIndex + 2));
+            inds.Add(baseIndex);
+            inds.Add((ushort)(baseIndex + 2));
+            inds.Add((ushort)(baseIndex + 3));
+        }
+
+        foreach (var (center, size, color, emissive) in boxes)
+        {
+            var firstIndex = indices.Count;
+            var h = size * 0.5f;
+            var p000 = new Vector3(center.X - h.X, center.Y - h.Y, center.Z - h.Z);
+            var p100 = new Vector3(center.X + h.X, center.Y - h.Y, center.Z - h.Z);
+            var p110 = new Vector3(center.X + h.X, center.Y + h.Y, center.Z - h.Z);
+            var p010 = new Vector3(center.X - h.X, center.Y + h.Y, center.Z - h.Z);
+            var p001 = new Vector3(center.X - h.X, center.Y - h.Y, center.Z + h.Z);
+            var p101 = new Vector3(center.X + h.X, center.Y - h.Y, center.Z + h.Z);
+            var p111 = new Vector3(center.X + h.X, center.Y + h.Y, center.Z + h.Z);
+            var p011 = new Vector3(center.X - h.X, center.Y + h.Y, center.Z + h.Z);
+
+            AddFace(vertices, indices, p001, p101, p111, p011, Vector3.UnitZ);
+            AddFace(vertices, indices, p100, p000, p010, p110, -Vector3.UnitZ);
+            AddFace(vertices, indices, p000, p001, p011, p010, -Vector3.UnitX);
+            AddFace(vertices, indices, p101, p100, p110, p111, Vector3.UnitX);
+            AddFace(vertices, indices, p010, p011, p111, p110, Vector3.UnitY);
+            AddFace(vertices, indices, p001, p000, p100, p101, -Vector3.UnitY);
+
+            batches.Add(new LaboratorySkinnedBatch(
+                Texture: null,
+                Transparent: false,
+                ColorFactor: color,
+                AlphaFactor: 1f,
+                EmissiveFactor: emissive,
+                FirstIndex: firstIndex,
+                IndexCount: indices.Count - firstIndex));
+        }
+
+        var chunk = new LaboratorySkinnedChunk(vertices.ToArray(), indices.ToArray(), batches.ToArray());
+        var rootBone = new LaboratoryBoneNode("Root", -1, Matrix4x4.Identity, Matrix4x4.Identity, Matrix4x4.Identity);
+        return new LaboratorySkinnedModel(name, [chunk], [], [rootBone], -1, null);
     }
 
     private static void AddBossOfficeRoom(List<float> vertices, List<LaboratoryMeshBatch> batches)
