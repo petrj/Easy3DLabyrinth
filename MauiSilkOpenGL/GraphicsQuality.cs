@@ -67,9 +67,15 @@ public readonly record struct GraphicsQualitySettings(
 
         GraphicsQuality.High => new GraphicsQualitySettings(
             Quality: GraphicsQuality.High,
+#if ANDROID
+            MaxCharacterTextureSize: 1024,
+            MaxPropTextureSize: 512,
+            RoomTextureSize: 512,
+#else
             MaxCharacterTextureSize: 2048,
             MaxPropTextureSize: 1024,
             RoomTextureSize: 1024,
+#endif
             UseAreaDownsample: true,
             UseMipmaps: true,
             UseNormalMaps: true,
@@ -80,9 +86,15 @@ public readonly record struct GraphicsQualitySettings(
 
         GraphicsQuality.Ultra => new GraphicsQualitySettings(
             Quality: GraphicsQuality.Ultra,
+#if ANDROID
+            MaxCharacterTextureSize: 1024,
+            MaxPropTextureSize: 1024,
+            RoomTextureSize: 1024,
+#else
             MaxCharacterTextureSize: 4096,
             MaxPropTextureSize: 2048,
             RoomTextureSize: 2048,
+#endif
             UseAreaDownsample: true,
             UseMipmaps: true,
             UseNormalMaps: true,

@@ -111,7 +111,8 @@ public class OpenGlActivity : AndroidActivity
         _glSurfaceView = new GLSurfaceView(this)
         {
             Focusable = true,
-            FocusableInTouchMode = true
+            FocusableInTouchMode = true,
+            PreserveEGLContextOnPause = true
         };
         _glSurfaceView.SetEGLContextClientVersion(2);
         if (_sceneMode == GameSceneMode.Laboratory)

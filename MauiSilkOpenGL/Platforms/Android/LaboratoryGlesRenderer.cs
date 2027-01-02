@@ -562,9 +562,9 @@ void main() {
             var vbo = buffers[0];
             var ibo = buffers[1];
 
-            var vertexBytes = ByteBuffer.AllocateDirect(chunk.Vertices.Length * sizeof(float));
+            using var vertexBytes = ByteBuffer.AllocateDirect(chunk.Vertices.Length * sizeof(float));
             vertexBytes.Order(ByteOrder.NativeOrder()!);
-            var vertexBuffer = vertexBytes.AsFloatBuffer();
+            using var vertexBuffer = vertexBytes.AsFloatBuffer();
             vertexBuffer.Put(chunk.Vertices);
             vertexBuffer.Position(0);
 
@@ -573,9 +573,9 @@ void main() {
 
             var signedIndices = new short[chunk.Indices.Length];
             System.Buffer.BlockCopy(chunk.Indices, 0, signedIndices, 0, chunk.Indices.Length * sizeof(ushort));
-            var indexBytes = ByteBuffer.AllocateDirect(signedIndices.Length * sizeof(short));
+            using var indexBytes = ByteBuffer.AllocateDirect(signedIndices.Length * sizeof(short));
             indexBytes.Order(ByteOrder.NativeOrder()!);
-            var indexBuffer = indexBytes.AsShortBuffer();
+            using var indexBuffer = indexBytes.AsShortBuffer();
             indexBuffer.Put(signedIndices);
             indexBuffer.Position(0);
 
@@ -593,43 +593,66 @@ void main() {
     private void LoadTextures()
     {
         _textures.Clear();
-        if (_roomTextures is { Length: > 0 })
+        // Reuse a single native DirectByteBuffer across all texture uploads to prevent Android OOM
+        // caused by allocating dozens of multi-megabyte direct buffers in a tight loop.
+        ByteBuffer? scratchBuffer = null;
+        try
         {
-            foreach (var roomTexture in _roomTextures)
-                UploadRoomTexture(roomTexture.Name, roomTexture.Pixels, roomTexture.Width, roomTexture.Height);
-        }
-        else
-        {
-            foreach (var name in new[] { "floor", "wall", "ceiling" })
+            ByteBuffer AcquireBuffer(int byteLength)
             {
-                var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
-                UploadRoomTexture(name, pixels, width, height);
+                if (scratchBuffer == null || scratchBuffer.Capacity() < byteLength)
+                {
+                    scratchBuffer?.Dispose();
+                    scratchBuffer = ByteBuffer.AllocateDirect(byteLength);
+                }
+                scratchBuffer.Clear();
+                scratchBuffer.Limit(byteLength);
+                return scratchBuffer;
             }
-        }
-        foreach (var assetTexture in _assetTextures)
-        {
-            var pixelBuffer = ByteBuffer.AllocateDirect(assetTexture.Pixels.Length);
-            pixelBuffer.Put(assetTexture.Pixels);
-            pixelBuffer.Position(0);
-            var ids = new int[1];
-            GLES20.GlGenTextures(1, ids, 0);
-            GLES20.GlBindTexture(GLES20.GlTexture2d, ids[0]);
-            var canMipmap = _quality.UseMipmaps && IsPowerOfTwo(assetTexture.Width) && IsPowerOfTwo(assetTexture.Height);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, canMipmap ? GLES20.GlLinearMipmapLinear : GLES20.GlLinear);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlClampToEdge);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
-            GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, assetTexture.Width, assetTexture.Height, 0,
-                GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
-            if (canMipmap)
+
+            if (_roomTextures is { Length: > 0 })
             {
-                GLES20.GlGenerateMipmap(GLES20.GlTexture2d);
-                if (_anisotropy > 1f)
-                    GLES20.GlTexParameterf(GLES20.GlTexture2d, TextureMaxAnisotropyExt, _anisotropy);
+                foreach (var roomTexture in _roomTextures)
+                    UploadRoomTexture(roomTexture.Name, roomTexture.Pixels, roomTexture.Width, roomTexture.Height, AcquireBuffer(roomTexture.Pixels.Length));
             }
-            _textures.Add(assetTexture.Name, ids[0]);
+            else
+            {
+                foreach (var name in new[] { "floor", "wall", "ceiling" })
+                {
+                    var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
+                    UploadRoomTexture(name, pixels, width, height, AcquireBuffer(pixels.Length));
+                }
+            }
+
+            foreach (var assetTexture in _assetTextures)
+            {
+                var pixelBuffer = AcquireBuffer(assetTexture.Pixels.Length);
+                pixelBuffer.Put(assetTexture.Pixels);
+                pixelBuffer.Position(0);
+                var ids = new int[1];
+                GLES20.GlGenTextures(1, ids, 0);
+                GLES20.GlBindTexture(GLES20.GlTexture2d, ids[0]);
+                var canMipmap = _quality.UseMipmaps && IsPowerOfTwo(assetTexture.Width) && IsPowerOfTwo(assetTexture.Height);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, canMipmap ? GLES20.GlLinearMipmapLinear : GLES20.GlLinear);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlClampToEdge);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
+                GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, assetTexture.Width, assetTexture.Height, 0,
+                    GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
+                if (canMipmap)
+                {
+                    GLES20.GlGenerateMipmap(GLES20.GlTexture2d);
+                    if (_anisotropy > 1f)
+                        GLES20.GlTexParameterf(GLES20.GlTexture2d, TextureMaxAnisotropyExt, _anisotropy);
+                }
+                _textures.Add(assetTexture.Name, ids[0]);
+            }
+            GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
         }
-        GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
+        finally
+        {
+            scratchBuffer?.Dispose();
+        }
     }
 
     private static bool IsPowerOfTwo(int value) => value > 0 && (value & (value - 1)) == 0;
@@ -652,9 +675,8 @@ void main() {
         }
     }
 
-    private void UploadRoomTexture(string name, byte[] pixels, int width, int height)
+    private void UploadRoomTexture(string name, byte[] pixels, int width, int height, ByteBuffer pixelBuffer)
     {
-        var pixelBuffer = ByteBuffer.AllocateDirect(pixels.Length);
         pixelBuffer.Put(pixels);
         pixelBuffer.Position(0);
         var ids = new int[1];
