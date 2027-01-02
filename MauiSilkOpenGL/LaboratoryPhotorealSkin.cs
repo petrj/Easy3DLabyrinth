@@ -47,7 +47,8 @@ internal static class LaboratoryPhotorealSkin
         int Height,
         byte[] Rgb,
         byte[] FgAlpha,
-        Vector3 MedianSkinRgb);
+        Vector3 MedianSkinRgb,
+        float TopFrac = 0.061f);
 
     public static SkinProfile? TryGetProfile(string assetPath)
     {
@@ -116,7 +117,7 @@ internal static class LaboratoryPhotorealSkin
                 ComputeToneScale(targetBodySkin, refFaceSkin, out toneScale, out isDarkSkin);
 
                 var headSub = BuildRemappedSubPrimitive(bodyPrimitive, headTris);
-                var faceCam = ComputeFaceCamera(headSub.Positions, modelScale);
+                var faceCam = ComputeFaceCamera(headSub.Positions, modelScale, facePhoto.TopFrac);
                 var (tileW, tileH) = ChooseHeadTileSize(facePhoto, quality);
 
                 var albedo = RasterizeAndProjectSingleView(
@@ -499,7 +500,7 @@ internal static class LaboratoryPhotorealSkin
         };
     }
 
-    private static OrthoCamera ComputeFaceCamera(Vector3[] headPositions, float scale)
+    private static OrthoCamera ComputeFaceCamera(Vector3[] headPositions, float scale, float topFrac)
     {
         var maxY = FindMaxY(headPositions);
         var headCutY = maxY - 0.30f * scale;
@@ -519,8 +520,12 @@ internal static class LaboratoryPhotorealSkin
             hy1 = maxY;
         }
 
-        var origin = new Vector3(0f, (hy0 + hy1) * 0.5f + 0.005f * scale, 0f);
-        return new OrthoCamera(origin, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 0.165f * scale);
+        // Align the top of the 3D skull (hy1) with the top of the head in the face photo (topFrac),
+        // because face photos include the neck/collarbone at the bottom so the head sits in the upper ~70%.
+        var halfExtent = 0.165f * scale;
+        var originY = hy1 - (0.5f - topFrac) * (2f * halfExtent);
+        var origin = new Vector3(0f, originY, 0f);
+        return new OrthoCamera(origin, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, halfExtent);
     }
 
     private static (OrthoCamera Dorsal, OrthoCamera Palm) ComputeHandCameras(Vector3[] handPositions, float bodyTopY, float scale)
@@ -705,6 +710,28 @@ internal static class LaboratoryPhotorealSkin
             fg[i] = (dr * dr + dg * dg + db * db) > bgThreshSq ? (byte)255 : (byte)0;
         }
 
+        var topFrac = 0.061f;
+        if (isFace)
+        {
+            var tx0 = (int)(w * 0.42f);
+            var tx1 = (int)(w * 0.58f);
+            for (var y = 0; y < h / 2; y++)
+            {
+                var row = y * w;
+                var found = false;
+                for (var x = tx0; x < tx1; x++)
+                {
+                    if (fg[row + x] != 0)
+                    {
+                        topFrac = y / (float)h;
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) break;
+            }
+        }
+
         var erodePasses = isFace ? 3 : 4;
         var tmpMask = new byte[w * h];
         for (var pass = 0; pass < erodePasses; pass++)
@@ -792,7 +819,7 @@ internal static class LaboratoryPhotorealSkin
             if (!changed) break;
         }
 
-        return new PreparedPhoto(w, h, rgb, fgAlpha, medianSkin);
+        return new PreparedPhoto(w, h, rgb, fgAlpha, medianSkin, topFrac);
     }
 
     private static Vector3 SampleTorsoSkinColor(LaboratoryCharacterTexture baseTex)
