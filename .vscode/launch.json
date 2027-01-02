@@ -14,11 +14,10 @@
       "name": "MAUI: Android (Debug)",
       "type": "maui",
       "request": "launch",
-      "preLaunchTask": "maui: Build Android Debug",
+      "preLaunchTask": "maui: Build",
       "project": "${workspaceFolder}/MauiSilkOpenGL/MauiSilkOpenGL.csproj",
       "configuration": "Debug",
-      "targetFramework": "net11.0-android",
-      "device": "ZY22JQK88T"
+      "targetFramework": "net11.0-android"
     },
     {
       "name": "MAUI: Windows (Release)",
@@ -36,8 +35,7 @@
       "preLaunchTask": "maui: Build",
       "project": "${workspaceFolder}/MauiSilkOpenGL/MauiSilkOpenGL.csproj",
       "configuration": "Release",
-      "targetFramework": "net11.0-android",
-      "device": "ZY22JQK88T"
+      "targetFramework": "net11.0-android"
     },
     {
       "name": "Clear generated files",

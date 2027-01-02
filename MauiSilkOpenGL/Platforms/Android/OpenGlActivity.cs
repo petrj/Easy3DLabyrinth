@@ -1002,11 +1002,27 @@ public class OpenGlActivity : AndroidActivity
 
         ResetControls();
 
+        const string defaultPrompt = "Enter access code to unlock the Office door:";
+
         var container = new LinearLayout(this)
         {
             Orientation = Orientation.Vertical
         };
-        container.SetPadding(Dp(24), Dp(12), Dp(24), Dp(4));
+        container.SetPadding(Dp(20), Dp(10), Dp(20), Dp(4));
+
+        var statusLabel = new TextView(this)
+        {
+            Text = defaultPrompt,
+            TextSize = 14,
+            Gravity = GravityFlags.CenterHorizontal
+        };
+        var defaultStatusColors = statusLabel.TextColors;
+        container.AddView(statusLabel, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent,
+            ViewGroup.LayoutParams.WrapContent)
+        {
+            BottomMargin = Dp(8)
+        });
 
         var input = new EditText(this)
         {
@@ -1015,17 +1031,113 @@ public class OpenGlActivity : AndroidActivity
             Gravity = GravityFlags.CenterHorizontal,
             TextSize = 22,
             Typeface = Typeface.Monospace,
+            ShowSoftInputOnFocus = false,
             ImeOptions = global::Android.Views.InputMethods.ImeAction.Done
         };
         input.SetFilters([new global::Android.Text.InputFilterLengthFilter(8)]);
         container.AddView(input, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent,
+            ViewGroup.LayoutParams.WrapContent)
+        {
+            BottomMargin = Dp(10)
+        });
+
+        void ClearError()
+        {
+            statusLabel.Text = defaultPrompt;
+            if (defaultStatusColors != null)
+                statusLabel.SetTextColor(defaultStatusColors);
+        }
+
+        void AppendDigit(char digit)
+        {
+            var current = input.Text ?? string.Empty;
+            if (current.Length >= 8)
+                return;
+            var next = current + digit;
+            input.Text = next;
+            input.SetSelection(next.Length);
+            ClearError();
+        }
+
+        void BackspaceDigit()
+        {
+            var current = input.Text ?? string.Empty;
+            if (current.Length == 0)
+                return;
+            var next = current[..^1];
+            input.Text = next;
+            input.SetSelection(next.Length);
+            ClearError();
+        }
+
+        void ClearDigits()
+        {
+            input.Text = string.Empty;
+            ClearError();
+        }
+
+        var keypadGrid = new LinearLayout(this)
+        {
+            Orientation = Orientation.Vertical
+        };
+        string[][] rows =
+        [
+            ["1", "2", "3"],
+            ["4", "5", "6"],
+            ["7", "8", "9"],
+            ["C", "0", "\u232B"]
+        ];
+        var keyHeight = Dp(44);
+        var keyGap = Dp(6);
+
+        for (var r = 0; r < rows.Length; r++)
+        {
+            var rowLayout = new LinearLayout(this)
+            {
+                Orientation = Orientation.Horizontal
+            };
+            for (var c = 0; c < rows[r].Length; c++)
+            {
+                var label = rows[r][c];
+                var isSecondary = label is "C" or "\u232B";
+                var keyButton = CreateKeypadDigitButton(label, isSecondary);
+                keyButton.Click += (s, e) =>
+                {
+                    if (label == "C")
+                        ClearDigits();
+                    else if (label == "\u232B")
+                        BackspaceDigit();
+                    else
+                        AppendDigit(label[0]);
+                };
+
+                var keyParams = new LinearLayout.LayoutParams(0, keyHeight, 1f);
+                if (c < rows[r].Length - 1)
+                    keyParams.RightMargin = keyGap;
+                rowLayout.AddView(keyButton, keyParams);
+            }
+
+            var rowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MatchParent,
+                ViewGroup.LayoutParams.WrapContent);
+            if (r < rows.Length - 1)
+                rowParams.BottomMargin = keyGap;
+            keypadGrid.AddView(rowLayout, rowParams);
+        }
+
+        container.AddView(keypadGrid, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent,
+            ViewGroup.LayoutParams.WrapContent));
+
+        var scrollView = new global::Android.Widget.ScrollView(this);
+        scrollView.AddView(container, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent,
             ViewGroup.LayoutParams.WrapContent));
 
         var builder = new AlertDialog.Builder(this);
         builder.SetTitle("Office Door Keypad");
-        builder.SetMessage("Enter access code to unlock the Office door:");
-        builder.SetView(container);
+        builder.SetView(scrollView);
         builder.SetPositiveButton("Unlock", (EventHandler<global::Android.Content.DialogClickEventArgs>?)null);
         builder.SetNegativeButton("Cancel", (s, e) => { });
 
@@ -1051,7 +1163,8 @@ public class OpenGlActivity : AndroidActivity
             }
             else
             {
-                input.Error = "Wrong code";
+                statusLabel.Text = "Wrong code";
+                statusLabel.SetTextColor(global::Android.Graphics.Color.Rgb(220, 38, 38));
                 input.Text = string.Empty;
                 input.RequestFocus();
             }
@@ -1067,7 +1180,43 @@ public class OpenGlActivity : AndroidActivity
             }
         };
 
-        dialog.Window?.SetSoftInputMode(SoftInput.StateVisible);
+        dialog.SetOnKeyListener(new DialogKeyListener((keyCode, keyEvent) =>
+        {
+            if (keyEvent == null)
+                return false;
+
+            if (TryMapHardwareDigitKey(keyCode, out var digit))
+            {
+                if (keyEvent.Action == KeyEventActions.Down)
+                    AppendDigit(digit);
+                return true;
+            }
+
+            if (keyCode == Keycode.Del)
+            {
+                if (keyEvent.Action == KeyEventActions.Down)
+                    BackspaceDigit();
+                return true;
+            }
+
+            if (keyCode is Keycode.Enter or Keycode.NumpadEnter)
+            {
+                if (keyEvent.Action == KeyEventActions.Down && keyEvent.RepeatCount == 0)
+                    TrySubmit();
+                return true;
+            }
+
+            if (keyCode == Keycode.Escape)
+            {
+                if (keyEvent.Action == KeyEventActions.Down)
+                    dialog.Dismiss();
+                return true;
+            }
+
+            return false;
+        }));
+
+        dialog.Window?.SetSoftInputMode(SoftInput.StateAlwaysHidden);
         dialog.Show();
 
         var unlockButton = dialog.GetButton((int)global::Android.Content.DialogButtonType.Positive);
@@ -1075,6 +1224,80 @@ public class OpenGlActivity : AndroidActivity
             unlockButton.Click += (s, e) => TrySubmit();
 
         input.RequestFocus();
+    }
+
+    private global::Android.Widget.Button CreateKeypadDigitButton(string label, bool secondary)
+    {
+        var button = new global::Android.Widget.Button(this)
+        {
+            Text = label,
+            TextSize = 18,
+            Typeface = Typeface.DefaultBold,
+            Background = CreateKeypadButtonBackground(secondary),
+            Focusable = false,
+            FocusableInTouchMode = false
+        };
+        button.SetTextColor(global::Android.Graphics.Color.White);
+        button.SetAllCaps(false);
+        button.SetMinimumWidth(0);
+        button.SetMinimumHeight(0);
+        button.SetMinWidth(0);
+        button.SetMinHeight(0);
+        button.SetPadding(0, 0, 0, 0);
+        return button;
+    }
+
+    private StateListDrawable CreateKeypadButtonBackground(bool secondary)
+    {
+        var pressed = new GradientDrawable();
+        pressed.SetShape(ShapeType.Rectangle);
+        pressed.SetCornerRadius(Dp(10));
+        pressed.SetColor(secondary
+            ? global::Android.Graphics.Color.Argb(240, 127, 29, 29)
+            : global::Android.Graphics.Color.Argb(240, 14, 116, 144));
+        pressed.SetStroke(Dp(1.5f), global::Android.Graphics.Color.Argb(255, 94, 234, 212));
+
+        var normal = new GradientDrawable();
+        normal.SetShape(ShapeType.Rectangle);
+        normal.SetCornerRadius(Dp(10));
+        normal.SetColor(secondary
+            ? global::Android.Graphics.Color.Argb(230, 71, 85, 105)
+            : global::Android.Graphics.Color.Argb(235, 30, 41, 59));
+        normal.SetStroke(Dp(1), global::Android.Graphics.Color.Argb(200, 100, 116, 139));
+
+        var states = new StateListDrawable();
+        states.AddState([global::Android.Resource.Attribute.StatePressed], pressed);
+        states.AddState([], normal);
+        return states;
+    }
+
+    private static bool TryMapHardwareDigitKey(Keycode keyCode, out char digit)
+    {
+        if (keyCode is >= Keycode.Num0 and <= Keycode.Num9)
+        {
+            digit = (char)('0' + (int)(keyCode - Keycode.Num0));
+            return true;
+        }
+        if (keyCode is >= Keycode.Numpad0 and <= Keycode.Numpad9)
+        {
+            digit = (char)('0' + (int)(keyCode - Keycode.Numpad0));
+            return true;
+        }
+        digit = '\0';
+        return false;
+    }
+
+    private sealed class DialogKeyListener : Java.Lang.Object, global::Android.Content.IDialogInterfaceOnKeyListener
+    {
+        private readonly Func<Keycode, KeyEvent?, bool> _onKey;
+
+        public DialogKeyListener(Func<Keycode, KeyEvent?, bool> onKey)
+        {
+            _onKey = onKey;
+        }
+
+        public bool OnKey(global::Android.Content.IDialogInterface? dialog, [GeneratedEnum] Keycode keyCode, KeyEvent? e) =>
+            _onKey(keyCode, e);
     }
 
     private void AddLaboratoryLoadingOverlay(FrameLayout rootLayout)

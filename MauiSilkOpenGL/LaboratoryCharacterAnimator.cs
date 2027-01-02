@@ -8,7 +8,8 @@ internal enum LaboratoryCharacterRole
     Soldier = 1,
     OfficeWorker = 2,
     Player = 3,
-    Boss = 4
+    Boss = 4,
+    Fighter = 5
 }
 
 internal sealed record LaboratoryCharacterInstance(
@@ -71,6 +72,8 @@ internal sealed class LaboratoryCharacterAnimator
         if (name.StartsWith("woman_boss", StringComparison.OrdinalIgnoreCase) ||
             name.StartsWith("boss", StringComparison.OrdinalIgnoreCase))
             return LaboratoryCharacterRole.Boss;
+        if (name.StartsWith("fighter", StringComparison.OrdinalIgnoreCase))
+            return LaboratoryCharacterRole.Fighter;
         return LaboratoryCharacterRole.Static;
     }
 
@@ -102,6 +105,11 @@ internal sealed class LaboratoryCharacterAnimator
 
             case LaboratoryCharacterRole.Boss:
                 EvaluateBossLegsOnDesk(instance, elapsedSeconds, skinMatrices, out characterWorldTransform);
+                weaponWorldTransform = null;
+                return;
+
+            case LaboratoryCharacterRole.Fighter:
+                EvaluateFighter(instance, elapsedSeconds, skinMatrices, out characterWorldTransform);
                 weaponWorldTransform = null;
                 return;
 
@@ -324,6 +332,181 @@ internal sealed class LaboratoryCharacterAnimator
 
             case "lowerarm_r":
                 return RotX(-12f) * RotY(20f);
+
+            default:
+                return Quaternion.Identity;
+        }
+    }
+
+    private void EvaluateFighter(
+        LaboratoryCharacterInstance instance,
+        float elapsedSeconds,
+        Matrix4x4[] skinMatrices,
+        out Matrix4x4 characterWorldTransform)
+    {
+        var bones = instance.CharacterModel.Bones;
+        characterWorldTransform = Matrix4x4.CreateRotationY(instance.BaseYawDegrees * DegreesToRadians)
+            * Matrix4x4.CreateTranslation(instance.BasePosition);
+
+        if (bones.Length <= 1)
+        {
+            FillIdentity(skinMatrices);
+            return;
+        }
+
+        // 6.4-second martial arts kata loop:
+        // [0.0..1.4] focused karate guard -> [1.4..2.4] left straight punch (oi-zuki)
+        // -> [2.4..3.5] right reverse punch (gyaku-zuki) -> [3.5..4.6] guard settle
+        // -> [4.6..5.8] rising forearm block (age-uke) -> [5.8..6.4] return to guard.
+        var t = elapsedSeconds + instance.PhaseOffset;
+        const float cycle = 6.4f;
+        var localT = t % cycle;
+        if (localT < 0f)
+            localT += cycle;
+
+        static float Pulse(float x, float start, float peakStart, float peakEnd, float end)
+        {
+            if (x <= start || x >= end)
+                return 0f;
+            if (x < peakStart)
+                return SmoothStep((x - start) / (peakStart - start));
+            if (x > peakEnd)
+                return SmoothStep((end - x) / (end - peakEnd));
+            return 1f;
+        }
+
+        var leftPunch = Pulse(localT, 1.35f, 1.62f, 1.98f, 2.38f);
+        var rightPunch = Pulse(localT, 2.45f, 2.72f, 3.08f, 3.48f);
+        var highBlock = Pulse(localT, 4.55f, 4.90f, 5.38f, 5.85f);
+        var breathe = MathF.Sin(t * 2.1f);
+        var stanceBounce = MathF.Sin(t * 4.2f) * (1f - MathF.Max(leftPunch, MathF.Max(rightPunch, highBlock)) * 0.65f);
+
+        for (var i = 0; i < bones.Length; i++)
+        {
+            var bone = bones[i];
+            var local = bone.RestLocal;
+            var rotation = GetFighterBoneRotation(bone.Name, breathe, stanceBounce, leftPunch, rightPunch, highBlock);
+            if (rotation != Quaternion.Identity)
+                local = Matrix4x4.CreateFromQuaternion(rotation) * local;
+
+            // Grounded karate stance: lower pelvis smoothly to match slightly bent knees so bare feet stay planted on Y = 0.
+            if (string.Equals(bone.Name, "pelvis", StringComparison.Ordinal))
+            {
+                var strikeDrop = (leftPunch + rightPunch) * 0.015f + highBlock * 0.010f;
+                local.M42 -= 0.022f + strikeDrop + 0.004f * stanceBounce;
+            }
+
+            var world = bone.ParentIndex < 0 ? local : local * _animatedWorld[bone.ParentIndex];
+            _animatedWorld[i] = world;
+            skinMatrices[i] = bone.InverseBind * world;
+        }
+
+        for (var i = bones.Length; i < skinMatrices.Length; i++)
+            skinMatrices[i] = Matrix4x4.Identity;
+    }
+
+    private static Quaternion GetFighterBoneRotation(
+        string boneName,
+        float breathe,
+        float stanceBounce,
+        float leftPunch,
+        float rightPunch,
+        float highBlock)
+    {
+        var torsoTwist = -18f * leftPunch + 20f * rightPunch + 10f * highBlock;
+        var kneeFlex = 14f + 4f * (leftPunch + rightPunch) + 3f * highBlock + 1.2f * stanceBounce;
+
+        switch (boneName)
+        {
+            case "pelvis":
+                return RotY(-10f + torsoTwist * 0.30f) * RotX(3f);
+
+            // Grounded martial-arts stance (shizen-tai / fighting stance): wide base, slightly bent knees, bare feet flat on floor.
+            case "thigh_l":
+                return RotX(-11f - kneeFlex * 0.50f) * RotZ(3f) * RotY(4f);
+
+            case "calf_l":
+                return RotX(kneeFlex * 1.05f);
+
+            case "foot_l":
+                return RotX(-kneeFlex * 0.55f + 8f);
+
+            case "thigh_r":
+                return RotX(5f - kneeFlex * 0.45f) * RotZ(-3f) * RotY(-6f);
+
+            case "calf_r":
+                return RotX(kneeFlex * 0.95f);
+
+            case "foot_r":
+                return RotX(-kneeFlex * 0.50f - 4f);
+
+            case "spine_01":
+                return RotY(torsoTwist * 0.35f) * RotX(2.5f - 0.5f * breathe);
+
+            case "spine_02":
+                return RotY(torsoTwist * 0.35f) * RotX(2.0f - 0.4f * breathe);
+
+            case "spine_03":
+                return RotY(torsoTwist * 0.30f);
+
+            case "neck_01":
+                return RotY(-torsoTwist * 0.40f + 4f);
+
+            case "head":
+                return RotY(-torsoTwist * 0.55f + 6f) * RotX(-1.5f + 0.7f * breathe);
+
+            // Remember System.Numerics quaternion composition applies the RIGHTMOST rotation first!
+            // Always tuck the A-pose upper arm down to the ribs via RotZ(-36..40) FIRST, then pitch forward (-X) or back (+X).
+            case "upperarm_l":
+            {
+                var pitch = -16f + 1.5f * breathe;
+                pitch = Lerp(pitch, -80f, leftPunch);
+                pitch = Lerp(pitch, 20f, rightPunch);
+                pitch = Lerp(pitch, -64f, highBlock);
+                var roll = Lerp(-36f, -42f, leftPunch);
+                roll = Lerp(roll, -38f, rightPunch);
+                roll = Lerp(roll, -30f, highBlock);
+                return RotX(pitch) * RotZ(roll);
+            }
+
+            case "lowerarm_l":
+            {
+                var pitch = Lerp(-48f, -6f, leftPunch);
+                pitch = Lerp(pitch, -72f, rightPunch);
+                pitch = Lerp(pitch, -54f, highBlock);
+                var yaw = Lerp(-28f, -4f, leftPunch);
+                yaw = Lerp(yaw, -18f, rightPunch);
+                yaw = Lerp(yaw, -44f, highBlock);
+                return RotZ(-10f) * RotY(yaw) * RotX(pitch);
+            }
+
+            case "hand_l":
+                return RotZ(-6f);
+
+            // Right arm: classic karate guard -> chambered hikite during left punch -> reverse punch (gyaku-zuki) -> chambered during block.
+            case "upperarm_r":
+            {
+                var pitch = -10f + 1.5f * breathe;
+                pitch = Lerp(pitch, 22f, leftPunch);
+                pitch = Lerp(pitch, -82f, rightPunch);
+                pitch = Lerp(pitch, 16f, highBlock);
+                var roll = Lerp(38f, 40f, leftPunch);
+                roll = Lerp(roll, 42f, rightPunch);
+                return RotX(pitch) * RotZ(roll);
+            }
+
+            case "lowerarm_r":
+            {
+                var pitch = Lerp(-56f, -74f, leftPunch);
+                pitch = Lerp(pitch, -6f, rightPunch);
+                pitch = Lerp(pitch, -68f, highBlock);
+                var yaw = Lerp(34f, 18f, leftPunch);
+                yaw = Lerp(yaw, 4f, rightPunch);
+                return RotZ(10f) * RotY(yaw) * RotX(pitch);
+            }
+
+            case "hand_r":
+                return RotZ(6f);
 
             default:
                 return Quaternion.Identity;

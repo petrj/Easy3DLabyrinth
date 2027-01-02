@@ -501,6 +501,13 @@ internal static class LaboratoryScene
     private const float DefaultCharacterSpacing = 2.7f;
     private const float MaxCharacterRowSpan = 13.0f;
     private static readonly float[] CharacterRowZ = [0f, -1.7f, -5.0f, -6.8f, -8.6f, 2.0f, 7.0f, 8.8f];
+    private static readonly (Vector3 Position, float YawDegrees)[] FighterTrainingSpots =
+    [
+        (new Vector3(3.3f, 0f, -0.2f), -22f),
+        (new Vector3(-3.3f, 0f, -0.2f), 22f),
+        (new Vector3(3.6f, 0f, 3.2f), -40f),
+        (new Vector3(-3.6f, 0f, 3.2f), 40f)
+    ];
 
     internal static void ComputeOfficeDoorTransforms(
         LaboratorySnapshot snapshot,
@@ -771,7 +778,9 @@ internal static class LaboratoryScene
         {
             if (roles[index] == LaboratoryCharacterRole.OfficeWorker)
                 officeWorkerIndices.Add(index);
-            else if (roles[index] != LaboratoryCharacterRole.Player && roles[index] != LaboratoryCharacterRole.Boss)
+            else if (roles[index] != LaboratoryCharacterRole.Player &&
+                     roles[index] != LaboratoryCharacterRole.Boss &&
+                     roles[index] != LaboratoryCharacterRole.Fighter)
                 floorNpcIndices.Add(index);
         }
 
@@ -781,6 +790,7 @@ internal static class LaboratoryScene
         var usedDeskSeats = new bool[LaboratoryProps.PcDeskSeats.Length];
         var armedIndex = 0;
         var floorCursor = 0;
+        var fighterCursor = 0;
 
         for (var index = 0; index < characterModels.Length; index++)
         {
@@ -811,6 +821,23 @@ internal static class LaboratoryScene
                     PatrolHalfDistance: 0f,
                     PhaseOffset: index * 1.3f,
                     Role: LaboratoryCharacterRole.Boss);
+                continue;
+            }
+
+            if (role == LaboratoryCharacterRole.Fighter)
+            {
+                var (spotPosition, spotYawDegrees) = fighterCursor < FighterTrainingSpots.Length
+                    ? FighterTrainingSpots[fighterCursor]
+                    : (new Vector3(-4.5f + fighterCursor * 2.2f, 0f, 5.2f), 0f);
+                fighterCursor++;
+                characters[index] = new LaboratoryCharacterInstance(
+                    model,
+                    WeaponModel: null,
+                    BasePosition: spotPosition,
+                    BaseYawDegrees: spotYawDegrees,
+                    PatrolHalfDistance: 0f,
+                    PhaseOffset: index * 1.7f,
+                    Role: LaboratoryCharacterRole.Fighter);
                 continue;
             }
 

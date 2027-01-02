@@ -5,9 +5,6 @@
 			"label": "maui: Build Android Debug",
 			"type": "shell",
 			"command": "dotnet",
-			"linux": {
-				"command": "/usr/bin/dotnet"
-			},
 			"args": [
 				"build",
 				"${workspaceFolder}/MauiSilkOpenGL/MauiSilkOpenGL.csproj",
@@ -26,9 +23,6 @@
 			"label": "maui: Build Android Release",
 			"type": "shell",
 			"command": "dotnet",
-			"linux": {
-				"command": "/usr/bin/dotnet"
-			},
 			"args": [
 				"build",
 				"${workspaceFolder}/MauiSilkOpenGL/MauiSilkOpenGL.csproj",

@@ -306,11 +306,17 @@ internal static class LaboratoryCharacterModel
             var rawPrimitives = new List<SkinnedPrimitiveRaw>();
             var minBounds = new Vector3(float.PositiveInfinity);
             var maxBounds = new Vector3(float.NegativeInfinity);
+            var dressInKimono = LaboratoryKimonoGenerator.ShouldDressInKimono(assetPath);
+            var meshOrdinal = 0;
 
             for (var nodeIndex = 0; nodeIndex < nodes.Length; nodeIndex++)
             {
                 var node = nodes[nodeIndex];
                 if (!node.TryGetProperty("mesh", out var meshIndexElement))
+                    continue;
+                var currentMeshOrdinal = meshOrdinal++;
+                var nodeName = node.TryGetProperty("name", out var nodeNameEl) ? nodeNameEl.GetString() ?? string.Empty : string.Empty;
+                if (dressInKimono && LaboratoryKimonoGenerator.IsOriginalOutfitNode(nodeName, currentMeshOrdinal))
                     continue;
                 var meshIndex = meshIndexElement.GetInt32();
                 var skinIndex = node.TryGetProperty("skin", out var skinElement) ? skinElement.GetInt32() : -1;
@@ -386,7 +392,6 @@ internal static class LaboratoryCharacterModel
                     }
 
                     var effectiveTransparent = IsEffectivelyTransparent(material, transparentTextures);
-                    var nodeName = node.TryGetProperty("name", out var nodeNameEl) ? nodeNameEl.GetString() ?? string.Empty : string.Empty;
                     var surfaceKind = ClassifySurfaceKind(isCharacter: true, nodeIndex, nodeName, material, effectiveTransparent);
                     rawPrimitives.Add(new SkinnedPrimitiveRaw(
                         material.Texture,
@@ -421,6 +426,23 @@ internal static class LaboratoryCharacterModel
             for (var index = 0; index < primitive.Positions.Length; index++)
                 primitive.Positions[index] = primitive.Positions[index] * scale - offset;
 
+            var kimonoPrimitiveStart = rawPrimitives.Count;
+            if (dressInKimono)
+            {
+                var bodyPrimitive = rawPrimitives[0];
+                var (kimonoPrimitives, kimonoTextures) = LaboratoryKimonoGenerator.Generate(
+                    bodyPrimitive.Positions,
+                    bodyPrimitive.Joints,
+                    bodyPrimitive.Weights,
+                    hasEmbeddedSkins,
+                    texturePrefix,
+                    targetHeight,
+                    q);
+                rawPrimitives.AddRange(kimonoPrimitives);
+                if (kimonoTextures.Length > 0)
+                    textures = textures.Concat(kimonoTextures).ToArray();
+            }
+
             LaboratoryBoneNode[] normalizedBones;
             int rightHandBoneIndex;
             Matrix4x4? rightHandWeaponLocal = null;
@@ -442,6 +464,8 @@ internal static class LaboratoryCharacterModel
                 // with a standard humanoid skeleton and smooth capsule skin weights so they walk cleanly.
                 normalizedBones = CreateAutoHumanoidSkeleton(targetHeight);
                 AssignAutoHumanoidWeights(rawPrimitives, normalizedBones, targetHeight);
+                if (dressInKimono && kimonoPrimitiveStart < rawPrimitives.Count)
+                    RefineAutoKimonoWeights(rawPrimitives, kimonoPrimitiveStart, targetHeight);
                 rightHandBoneIndex = Array.FindIndex(normalizedBones, b => string.Equals(b.Name, "hand_r", StringComparison.Ordinal));
                 if (rightHandBoneIndex >= 0)
                 {
@@ -1417,6 +1441,116 @@ internal static class LaboratoryCharacterModel
         }
     }
 
+    private static void RefineAutoKimonoWeights(
+        List<SkinnedPrimitiveRaw> primitives,
+        int kimonoStartIndex,
+        float targetHeight)
+    {
+        var invS = 1.75f / targetHeight;
+        const int Pelvis = 1, ThighL = 2, ThighR = 5, Spine1 = 8, Spine2 = 9, Spine3 = 10;
+        const int UpperArmL = 11, LowerArmL = 12, UpperArmR = 14, LowerArmR = 15;
+
+        static float Smooth(float edge0, float edge1, float x)
+        {
+            var t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
+            return t * t * (3f - 2f * t);
+        }
+
+        // Kimono primitive order from LaboratoryKimonoGenerator.Generate:
+        // [0] jacket torso & skirt, [1] left sleeve, [2] right sleeve, [3] lapel, [4] undershirt, [5] trousers, [6] black belt & tails.
+        var jacketPrimitive = primitives[kimonoStartIndex];
+        for (var v = 0; v < jacketPrimitive.Positions.Length; v++)
+        {
+            var p = jacketPrimitive.Positions[v] * invS;
+            if (p.Y < 0.92f)
+            {
+                // Smoothly cross-blend the jacket skirt across the midline while tracking each thigh closely near the bottom hem
+                // so bent-knee martial arts stances never poke the trousers through the jacket skirt.
+                var sideT = Smooth(-0.09f, 0.09f, p.X);
+                var centerExtra = (1f - Smooth(0.02f, 0.10f, MathF.Abs(p.X))) * 0.22f;
+                var pelvisW = Math.Clamp(Smooth(0.76f, 0.92f, p.Y) * 0.85f + centerExtra, 0f, 0.95f);
+                var rem = 1f - pelvisW;
+                jacketPrimitive.Joints[v] = new Vector4(Pelvis, ThighL, ThighR, 0f);
+                jacketPrimitive.Weights[v] = new Vector4(pelvisW, rem * sideT, rem * (1f - sideT), 0f);
+            }
+            else if (p.Y >= 1.04f && p.Y <= 1.46f)
+            {
+                // Keep torso jacket firmly attached to spine (with only a very soft deltoid follow at outer shoulder cap |X| > 0.20)
+                // so raising the arms never rips the ribcage sides.
+                var ax = MathF.Abs(p.X);
+                if (ax > 0.19f && p.Y > 1.28f)
+                {
+                    var armW = Smooth(0.19f, 0.25f, ax) * Smooth(1.28f, 1.38f, p.Y) * 0.45f;
+                    var upperArm = p.X >= 0f ? UpperArmL : UpperArmR;
+                    jacketPrimitive.Joints[v] = new Vector4(Spine3, upperArm, 0f, 0f);
+                    jacketPrimitive.Weights[v] = new Vector4(1f - armW, armW, 0f, 0f);
+                }
+                else if (p.Y < 1.18f)
+                {
+                    var w2 = Smooth(1.04f, 1.18f, p.Y);
+                    jacketPrimitive.Joints[v] = new Vector4(Spine1, Spine2, 0f, 0f);
+                    jacketPrimitive.Weights[v] = new Vector4(1f - w2, w2, 0f, 0f);
+                }
+                else
+                {
+                    var w3 = Smooth(1.18f, 1.32f, p.Y);
+                    jacketPrimitive.Joints[v] = new Vector4(Spine2, Spine3, 0f, 0f);
+                    jacketPrimitive.Weights[v] = new Vector4(1f - w3, w3, 0f, 0f);
+                }
+            }
+        }
+
+        // Smooth, continuous arm-axis skinning for left & right kimono sleeves (no hard ax > 0.225 cutoff!).
+        if (kimonoStartIndex + 2 < primitives.Count)
+        {
+            SkinKimonoSleeve(primitives[kimonoStartIndex + 1], isLeft: true);
+            SkinKimonoSleeve(primitives[kimonoStartIndex + 2], isLeft: false);
+        }
+
+        void SkinKimonoSleeve(SkinnedPrimitiveRaw sleeve, bool isLeft)
+        {
+            var upperArm = isLeft ? UpperArmL : UpperArmR;
+            var lowerArm = isLeft ? LowerArmL : LowerArmR;
+            for (var v = 0; v < sleeve.Positions.Length; v++)
+            {
+                var p = sleeve.Positions[v] * invS;
+                var ax = MathF.Abs(p.X);
+                // Smoothly blend Spine3 -> UpperArm across the shoulder seam (|X| in 0.165..0.245)
+                // and UpperArm -> LowerArm across the elbow (|X| in 0.305..0.375).
+                var shoulderBlend = Smooth(0.160f, 0.245f, ax);
+                var elbowBlend = Smooth(0.305f, 0.375f, ax) * 0.72f;
+                var wSpine = (1f - shoulderBlend) * (1f - elbowBlend);
+                var wUpper = shoulderBlend * (1f - elbowBlend);
+                var wLower = elbowBlend;
+                var sum = wSpine + wUpper + wLower;
+                var inv = sum > 1e-6f ? 1f / sum : 1f;
+                sleeve.Joints[v] = new Vector4(Spine3, upperArm, lowerArm, 0f);
+                sleeve.Weights[v] = new Vector4(wSpine * inv, wUpper * inv, wLower * inv, 0f);
+            }
+        }
+
+        var beltPrimitive = primitives[^1];
+        for (var v = 0; v < beltPrimitive.Positions.Length; v++)
+        {
+            var p = beltPrimitive.Positions[v] * invS;
+            if (p.Y >= 0.94f)
+            {
+                // Waistband and front knot follow pelvis + lower spine smoothly without distortion.
+                var spineW = Smooth(0.96f, 1.03f, p.Y) * 0.45f;
+                beltPrimitive.Joints[v] = new Vector4(Pelvis, Spine1, 0f, 0f);
+                beltPrimitive.Weights[v] = new Vector4(1f - spineW, spineW, 0f, 0f);
+            }
+            else
+            {
+                // Hanging belt tails follow pelvis primarily with gentle thigh drape.
+                var thighBone = p.X >= 0f ? ThighL : ThighR;
+                var thighW = (1f - Smooth(0.64f, 0.94f, p.Y)) * 0.30f;
+                beltPrimitive.Joints[v] = new Vector4(Pelvis, thighBone, 0f, 0f);
+                beltPrimitive.Weights[v] = new Vector4(1f - thighW, thighW, 0f, 0f);
+            }
+        }
+    }
+
     private static void RemapVertexSkin(
         Vector4 rawJoints,
         Vector4 rawWeights,
@@ -1948,7 +2082,7 @@ internal static class LaboratoryCharacterModel
     private sealed record Skin(Matrix4x4[] Matrices);
     private readonly record struct Accessor(int BufferView, int ByteOffset, int Count, int ComponentType, string Type);
     private readonly record struct RawCompactBone(string Name, int ParentIndex, Matrix4x4 RestWorld);
-    private sealed record SkinnedPrimitiveRaw(
+    internal sealed record SkinnedPrimitiveRaw(
         string? Texture,
         bool Transparent,
         Vector3 ColorFactor,
