@@ -435,31 +435,38 @@ internal sealed class LaboratoryCharacterAnimator
                 return RotX(-52f - 15f * sinP * stride);
 
             case "spine_01":
-                return RotY(4f * sinP * stride) * RotX(12f - 0.8f * breathe);
+                return RotY(4f * sinP * stride) * RotX(16f - 0.8f * breathe);
 
             case "spine_02":
-                return RotY(3f * sinP * stride) * RotX(10f - 0.5f * breathe);
+                return RotY(3f * sinP * stride) * RotX(13f - 0.5f * breathe);
 
             case "spine_03":
-                return RotY(2f * sinP * stride) * RotX(6f);
+                return RotY(2f * sinP * stride) * RotX(8f);
 
             case "neck_01":
-                return RotX(-12f);
+                return RotX(-16f);
 
             case "head":
-                return RotX(-16f + 0.8f * breathe);
+                return RotX(-21f + 0.8f * breathe);
 
+            // Tucked arms reaching smoothly down so both hands touch/rest on the knees while crouched.
             case "upperarm_l":
-                return RotX(-16f + 14f * sinP * stride) * RotZ(-30f);
+                return RotX(-38f - 10f * sinP * stride) * RotZ(-44f);
 
             case "lowerarm_l":
-                return RotX(-52f + 8f * MathF.Max(0f, sinP) * stride);
+                return RotX(18f + 6f * MathF.Max(0f, sinP) * stride) * RotY(6f);
+
+            case "hand_l":
+                return RotX(-14f) * RotZ(-10f);
 
             case "upperarm_r":
-                return RotX(-16f - 14f * sinP * stride) * RotZ(30f);
+                return RotX(-38f + 10f * sinP * stride) * RotZ(44f);
 
             case "lowerarm_r":
-                return RotX(-52f + 8f * MathF.Max(0f, -sinP) * stride);
+                return RotX(18f + 6f * MathF.Max(0f, -sinP) * stride) * RotY(-6f);
+
+            case "hand_r":
+                return RotX(-14f) * RotZ(10f);
 
             default:
                 return Quaternion.Identity;
