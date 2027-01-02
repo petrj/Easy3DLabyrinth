@@ -37,6 +37,7 @@ public class SilkGlWindow : IDisposable
     private bool _hasPreviousMousePosition;
     private float _previousMouseX;
     private float _previousMouseY;
+    private float _mouseWheelZoomAccumulator;
     private volatile bool _showOnScreenControls = true;
     private GameSceneMode? _activeSceneMode;
     private GraphicsQuality? _activeGraphicsQuality;
@@ -193,6 +194,7 @@ public class SilkGlWindow : IDisposable
         lock (_lock)
         {
             SceneMode = mode;
+            _mouseWheelZoomAccumulator = 0f;
             if (mode == GameSceneMode.Laboratory)
                 Laboratory.Reset();
             CloseOfficeKeypadDialog();
@@ -268,6 +270,7 @@ public class SilkGlWindow : IDisposable
                     mouse.MouseDown -= OnMouseDown;
                     mouse.MouseUp -= OnMouseUp;
                     mouse.MouseMove -= OnMouseMove;
+                    mouse.Scroll -= OnMouseScroll;
                 }
                 _inputContext.Dispose();
                 _inputContext = null;
@@ -330,6 +333,7 @@ public class SilkGlWindow : IDisposable
             mouse.MouseDown += OnMouseDown;
             mouse.MouseUp += OnMouseUp;
             mouse.MouseMove += OnMouseMove;
+            mouse.Scroll += OnMouseScroll;
         }
         foreach (var keyboard in _inputContext.Keyboards)
         {
@@ -766,6 +770,49 @@ public class SilkGlWindow : IDisposable
         _activeOverlayButton = OverlayControlButton.None;
     }
 
+    private void OnMouseScroll(IMouse mouse, ScrollWheel scrollWheel)
+    {
+        if (SceneMode != GameSceneMode.Laboratory ||
+            _keypadDialogOpen ||
+            _laboratoryRenderer is { IsReady: false })
+        {
+            _mouseWheelZoomAccumulator = 0f;
+            return;
+        }
+
+        var delta = scrollWheel.Y;
+        if (MathF.Abs(delta) < 1e-4f)
+            return;
+
+        if ((_mouseWheelZoomAccumulator > 0f && delta < 0f) ||
+            (_mouseWheelZoomAccumulator < 0f && delta > 0f))
+        {
+            _mouseWheelZoomAccumulator = 0f;
+        }
+
+        _mouseWheelZoomAccumulator += delta;
+
+        while (_mouseWheelZoomAccumulator >= 1f - 1e-4f)
+        {
+            _mouseWheelZoomAccumulator = MathF.Max(0f, _mouseWheelZoomAccumulator - 1f);
+            if (!Laboratory.ZoomIn())
+            {
+                _mouseWheelZoomAccumulator = 0f;
+                return;
+            }
+        }
+
+        while (_mouseWheelZoomAccumulator <= -1f + 1e-4f)
+        {
+            _mouseWheelZoomAccumulator = MathF.Min(0f, _mouseWheelZoomAccumulator + 1f);
+            if (!Laboratory.ZoomOut())
+            {
+                _mouseWheelZoomAccumulator = 0f;
+                return;
+            }
+        }
+    }
+
     private void OnMouseMove(IMouse mouse, System.Numerics.Vector2 position)
     {
         if (_capturedMouse == mouse && (SceneMode is GameSceneMode.Labyrinth or GameSceneMode.Laboratory))
@@ -951,6 +998,7 @@ public class SilkGlWindow : IDisposable
 
         ReleaseMouseLook();
         Laboratory.SetRunHeld(false);
+        _mouseWheelZoomAccumulator = 0f;
         _keypadDialogOpen = true;
         _keypadInput = string.Empty;
         _keypadError = null;
@@ -1043,6 +1091,7 @@ public class SilkGlWindow : IDisposable
             _headerOverlay = null;
             _activeOverlayButton = OverlayControlButton.None;
             _isPointerDown = false;
+            _mouseWheelZoomAccumulator = 0f;
             _activeSceneMode = null;
             _activeGraphicsQuality = null;
 

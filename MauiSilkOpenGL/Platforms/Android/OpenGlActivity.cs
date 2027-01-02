@@ -853,7 +853,28 @@ public class OpenGlActivity : AndroidActivity
 
     public override bool OnGenericMotionEvent(MotionEvent? e)
     {
-        if (e == null || (e.Source & InputSourceType.Joystick) == 0 || e.Action != MotionEventActions.Move)
+        if (e == null)
+            return base.OnGenericMotionEvent(e);
+
+        if (_sceneMode == GameSceneMode.Laboratory &&
+            e.Action == MotionEventActions.Scroll &&
+            (_loadingOverlay == null || _loadingOverlay.Visibility != ViewStates.Visible) &&
+            (_officeKeypadDialog is not { IsShowing: true }))
+        {
+            var vScroll = e.GetAxisValue(Axis.Vscroll);
+            if (vScroll > 0f)
+            {
+                StepLaboratoryZoomIn();
+                return true;
+            }
+            if (vScroll < 0f)
+            {
+                StepLaboratoryZoomOut();
+                return true;
+            }
+        }
+
+        if ((e.Source & InputSourceType.Joystick) == 0 || e.Action != MotionEventActions.Move)
             return base.OnGenericMotionEvent(e);
 
         var leftX = ApplyDeadzone(e.GetAxisValue(Axis.X));
@@ -1360,7 +1381,7 @@ public class OpenGlActivity : AndroidActivity
         {
             _objectiveLabel.Text = _sceneMode == GameSceneMode.SpaceDemo
                 ? LocalizationManager.GetString("EnterpriseInOrbit")
-                : "WASD move · Shift run · C crouch · +/- zoom · Space action";
+                : "WASD move · Shift run · C crouch · +/-/wheel zoom · Space action";
             return;
         }
 

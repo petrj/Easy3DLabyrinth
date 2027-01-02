@@ -177,7 +177,7 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         var objective = isSpace
             ? LocalizationManager.GetString("EnterpriseInOrbit")
             : isLaboratory
-                ? "WASD move, Shift run, C crouch, +/- zoom, Space action"
+                ? "WASD move, Shift run, C crouch, +/-/Wheel zoom, Space action"
                 : LocalizationManager.GetString(
                     "LevelFormat",
                     game.Level,
