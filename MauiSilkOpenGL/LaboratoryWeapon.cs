@@ -26,12 +26,20 @@ internal static class LaboratoryWeapon
         return assets;
     }
 
-    public static LaboratorySkinnedModel[] LoadAllSkinned()
+    public static LaboratorySkinnedModel[] LoadAllSkinned(
+        Action<int, int, string>? onProgress = null,
+        CancellationToken cancellationToken = default)
     {
         var assetPaths = DiscoverAssetPaths();
         var models = new LaboratorySkinnedModel[assetPaths.Length];
         for (var index = 0; index < assetPaths.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(assetPaths[index]);
+            onProgress?.Invoke(index, assetPaths.Length, name);
             models[index] = LaboratoryCharacterModel.LoadSkinnedProp(assetPaths[index], $"weapon_{index}");
+            onProgress?.Invoke(index + 1, assetPaths.Length, name);
+        }
         return models;
     }
 

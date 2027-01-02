@@ -17,7 +17,6 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
     private readonly int _roomTextureLocation;
     private readonly int _roomUseTextureLocation;
     private readonly int _roomTransparentLocation;
-    private readonly LaboratoryMeshBatch[] _roomBatches;
 
     private readonly uint _skinProgram;
     private readonly int _skinViewLocation;
@@ -33,30 +32,36 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
 
     private readonly Dictionary<string, uint> _textures = new(StringComparer.Ordinal);
     private readonly Dictionary<LaboratorySkinnedModel, GpuSkinnedModel> _gpuModels = new(ReferenceEqualityComparer.Instance);
-    private readonly LaboratoryPropInstance[] _props;
-    private readonly LaboratoryCharacterInstance[] _characters;
-    private readonly bool _thirdPersonCamera;
+    private readonly object _loadLock = new();
+    private readonly CancellationTokenSource _loadCts = new();
+    private LaboratorySceneData? _loadedScene;
+    private LaboratoryMeshBatch[] _roomBatches = [];
+    private LaboratoryPropInstance[] _props = [];
+    private LaboratoryCharacterInstance[] _characters = [];
+    private bool _thirdPersonCamera;
+    private bool _sceneUploaded;
+    private bool _hidePlayerCharacter;
+    private float _loadingProgress;
+    private string _loadingStatus = "Preparing laboratory...";
     private readonly LaboratoryCharacterAnimator _animator = new();
     private readonly Stopwatch _animationClock = Stopwatch.StartNew();
     private readonly Matrix4x4[] _identityBones = [Matrix4x4.Identity];
-    private readonly Matrix4x4[][] _frameCharacterBones;
-    private readonly Matrix4x4[] _frameCharacterWorlds;
-    private readonly Matrix4x4?[] _frameWeaponWorlds;
+    private Matrix4x4[][] _frameCharacterBones = [];
+    private Matrix4x4[] _frameCharacterWorlds = [];
+    private Matrix4x4?[] _frameWeaponWorlds = [];
+
+    public bool IsReady => _sceneUploaded;
+
+    public (float Progress, string Status) GetLoadingState()
+    {
+        lock (_loadLock)
+            return (_loadingProgress, _loadingStatus);
+    }
 
     public LaboratoryGlRenderer(GL gl, LaboratoryModel laboratory)
     {
         _gl = gl;
         _laboratory = laboratory;
-        var scene = LaboratoryScene.CreateScene();
-        _roomBatches = scene.RoomBatches;
-        _props = scene.Props;
-        _characters = scene.Characters;
-        _thirdPersonCamera = scene.HasPlayerCharacter;
-        _frameCharacterBones = new Matrix4x4[_characters.Length][];
-        for (var i = 0; i < _characters.Length; i++)
-            _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
-        _frameCharacterWorlds = new Matrix4x4[_characters.Length];
-        _frameWeaponWorlds = new Matrix4x4?[_characters.Length];
 
         _roomProgram = CreateRoomProgram();
         _roomViewLocation = _gl.GetUniformLocation(_roomProgram, "uView");
@@ -90,6 +95,68 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gl.EnableVertexAttribArray(1);
         _gl.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, roomStride, (void*)(5 * sizeof(float)));
         _gl.EnableVertexAttribArray(2);
+        _gl.BindVertexArray(0);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, 0);
+
+        var token = _loadCts.Token;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var scene = LaboratoryScene.CreateScene((progress, status) =>
+                {
+                    lock (_loadLock)
+                    {
+                        _loadingProgress = progress;
+                        _loadingStatus = status;
+                    }
+                }, token);
+
+                lock (_loadLock)
+                {
+                    if (!token.IsCancellationRequested)
+                    {
+                        _loadedScene = scene;
+                        _loadingProgress = 0.92f;
+                        _loadingStatus = "Uploading to GPU...";
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                lock (_loadLock)
+                    _loadingStatus = $"Load failed: {ex.Message}";
+            }
+        }, token);
+    }
+
+    private bool EnsureSceneUploaded()
+    {
+        if (_sceneUploaded)
+            return true;
+
+        LaboratorySceneData? scene;
+        lock (_loadLock)
+            scene = _loadedScene;
+
+        if (scene == null)
+            return false;
+
+        _roomBatches = scene.RoomBatches;
+        _props = scene.Props;
+        _characters = scene.Characters;
+        _thirdPersonCamera = scene.HasPlayerCharacter;
+        _frameCharacterBones = new Matrix4x4[_characters.Length][];
+        for (var i = 0; i < _characters.Length; i++)
+            _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
+        _frameCharacterWorlds = new Matrix4x4[_characters.Length];
+        _frameWeaponWorlds = new Matrix4x4?[_characters.Length];
+
+        _gl.BindVertexArray(_roomVao);
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _roomVbo);
         fixed (float* data = scene.RoomVertices)
             _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(scene.RoomVertices.Length * sizeof(float)), data, BufferUsageARB.StaticDraw);
         _gl.BindVertexArray(0);
@@ -105,18 +172,31 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
                 UploadSkinnedModel(character.WeaponModel);
         }
 
-        LoadTextures(scene.AssetTextures);
+        LoadTextures(scene.RoomTextures, scene.AssetTextures);
+        lock (_loadLock)
+        {
+            _loadingProgress = 1.0f;
+            _loadingStatus = "Ready";
+            _loadedScene = null;
+        }
+        _sceneUploaded = true;
+        return true;
     }
 
     public void Render(ISilkWindow window)
     {
+        if (!EnsureSceneUploaded())
+            return;
+
         _gl.Disable(EnableCap.CullFace);
         var snapshot = _laboratory.CreateSnapshot();
+        _hidePlayerCharacter = LaboratoryScene.ShouldHidePlayerCharacter(snapshot);
         LaboratoryScene.ComputeCamera(snapshot, _thirdPersonCamera, out var camera, out var target);
         var view = Matrix4x4.CreateLookAt(camera, target, Vector3.UnitY);
         var size = window.FramebufferSize;
         var aspect = size.X > 0 && size.Y > 0 ? (float)size.X / size.Y : 1f;
-        var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 4f, aspect, 0.1f, 100f);
+        var fovRadians = LaboratoryScene.ComputeFieldOfViewDegrees(snapshot) * (MathF.PI / 180f);
+        var projection = Matrix4x4.CreatePerspectiveFieldOfView(fovRadians, aspect, 0.1f, 100f);
 
         var elapsedSeconds = (float)_animationClock.Elapsed.TotalSeconds;
         for (var i = 0; i < _characters.Length; i++)
@@ -195,6 +275,8 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         for (var i = 0; i < _characters.Length; i++)
         {
             var character = _characters[i];
+            if (_hidePlayerCharacter && character.Role == LaboratoryCharacterRole.Player)
+                continue;
             var charModel = _gpuModels[character.CharacterModel];
             if (!transparent || charModel.HasTransparentBatches)
             {
@@ -315,21 +397,22 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gpuModels[model] = new GpuSkinnedModel(gpuChunks, hasTransparent);
     }
 
-    private void LoadTextures(IReadOnlyList<LaboratoryCharacterTexture> assetTextures)
+    private void LoadTextures(
+        IReadOnlyList<LaboratoryCharacterTexture>? roomTextures,
+        IReadOnlyList<LaboratoryCharacterTexture> assetTextures)
     {
-        foreach (var name in new[] { "floor", "wall", "ceiling" })
+        if (roomTextures is { Count: > 0 })
         {
-            var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
-            var texture = _gl.GenTexture();
-            _gl.BindTexture(TextureTarget.Texture2D, texture);
-            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.LinearMipmapLinear);
-            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
-            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
-            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)(name == "wall" ? TextureWrapMode.ClampToEdge : TextureWrapMode.Repeat));
-            fixed (byte* data = pixels)
-                _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)width, (uint)height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
-            _gl.GenerateMipmap(TextureTarget.Texture2D);
-            _textures.Add(name, texture);
+            foreach (var roomTexture in roomTextures)
+                UploadRoomTexture(roomTexture.Name, roomTexture.Pixels, roomTexture.Width, roomTexture.Height);
+        }
+        else
+        {
+            foreach (var name in new[] { "floor", "wall", "ceiling" })
+            {
+                var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
+                UploadRoomTexture(name, pixels, width, height);
+            }
         }
         foreach (var assetTexture in assetTextures)
         {
@@ -344,6 +427,20 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             _textures.Add(assetTexture.Name, texture);
         }
         _gl.BindTexture(TextureTarget.Texture2D, 0);
+    }
+
+    private void UploadRoomTexture(string name, byte[] pixels, int width, int height)
+    {
+        var texture = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, texture);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.LinearMipmapLinear);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)(name == "wall" ? TextureWrapMode.ClampToEdge : TextureWrapMode.Repeat));
+        fixed (byte* data = pixels)
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)width, (uint)height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
+        _gl.GenerateMipmap(TextureTarget.Texture2D);
+        _textures.Add(name, texture);
     }
 
     private uint CreateRoomProgram()
@@ -465,6 +562,8 @@ void main() {
 
     public void Dispose()
     {
+        _loadCts.Cancel();
+        _loadCts.Dispose();
         foreach (var texture in _textures.Values)
             _gl.DeleteTexture(texture);
         foreach (var model in _gpuModels.Values)

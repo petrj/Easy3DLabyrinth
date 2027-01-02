@@ -140,19 +140,25 @@ internal static class LaboratoryCharacterModel
     public static LaboratorySkinnedModel[] LoadAllSkinned(
         float targetHeight = 1.75f,
         Func<string, IReadOnlyDictionary<string, Quaternion>?>? staticBoneRotationsForAsset = null,
-        Func<string, bool>? keepTypingFingersForAsset = null)
+        Func<string, bool>? keepTypingFingersForAsset = null,
+        Action<int, int, string>? onProgress = null,
+        CancellationToken cancellationToken = default)
     {
         var assetPaths = DiscoverAssetPaths();
         var models = new LaboratorySkinnedModel[assetPaths.Length];
         for (var index = 0; index < assetPaths.Length; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var assetPath = assetPaths[index];
+            var name = Path.GetFileName(assetPath);
+            onProgress?.Invoke(index, assetPaths.Length, name);
             models[index] = LoadSkinnedCharacter(
                 assetPath,
                 $"character_{index}",
                 targetHeight,
                 staticBoneRotationsForAsset?.Invoke(assetPath),
                 keepTypingFingersForAsset?.Invoke(assetPath) ?? false);
+            onProgress?.Invoke(index + 1, assetPaths.Length, name);
         }
         return models;
     }

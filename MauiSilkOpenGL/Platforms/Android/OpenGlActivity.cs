@@ -33,7 +33,18 @@ public class OpenGlActivity : AndroidActivity
     private GLSurfaceView? _glSurfaceView;
     private LinearLayout? _headerLayout;
     private TextView? _objectiveLabel;
+    private global::Android.Widget.Button? _zoomOutButton;
+    private global::Android.Widget.Button? _zoomInButton;
     private global::Android.Widget.Button? _crouchButton;
+    private FrameLayout? _loadingOverlay;
+    private global::Android.Widget.ProgressBar? _loadingProgressBar;
+    private TextView? _loadingStatusLabel;
+    private TextView? _loadingPercentLabel;
+    private LaboratoryGlesRenderer? _laboratoryRenderer;
+    private CancellationTokenSource? _laboratoryLoadCts;
+    private bool _lastZoomCanIn;
+    private bool _lastZoomCanOut;
+    private bool _lastZoomActive;
     private Handler? _controlHandler;
     private Java.Lang.Runnable? _controlTick;
     private readonly Stopwatch _controlClock = Stopwatch.StartNew();
@@ -93,12 +104,20 @@ public class OpenGlActivity : AndroidActivity
             FocusableInTouchMode = true
         };
         _glSurfaceView.SetEGLContextClientVersion(2);
-        _glSurfaceView.SetRenderer(_sceneMode switch
+        if (_sceneMode == GameSceneMode.Laboratory)
         {
-            GameSceneMode.SpaceDemo => new SpaceDemoGlesRenderer(_space),
-            GameSceneMode.Laboratory => new LaboratoryGlesRenderer(_laboratory),
-            _ => new LabyrinthGlesRenderer(_game)
-        });
+            _laboratoryRenderer = new LaboratoryGlesRenderer(
+                _laboratory,
+                ReportLaboratoryLoadingProgress,
+                OnLaboratorySceneReady);
+            _glSurfaceView.SetRenderer(_laboratoryRenderer);
+        }
+        else
+        {
+            _glSurfaceView.SetRenderer(_sceneMode == GameSceneMode.SpaceDemo
+                ? new SpaceDemoGlesRenderer(_space)
+                : new LabyrinthGlesRenderer(_game));
+        }
         _glSurfaceView.RenderMode = Rendermode.Continuously;
         _glSurfaceView.Touch += OnSurfaceTouch;
         _glSurfaceView.RequestFocus();
@@ -168,6 +187,20 @@ public class OpenGlActivity : AndroidActivity
 
         if (_sceneMode == GameSceneMode.Laboratory)
         {
+            _zoomOutButton = CreateLaboratoryHeaderZoomButton("-");
+            _zoomOutButton.Click += (s, e) => StepLaboratoryZoomOut();
+            _headerLayout.AddView(_zoomOutButton, new LinearLayout.LayoutParams(Dp(36), Dp(34))
+            {
+                RightMargin = Dp(6)
+            });
+
+            _zoomInButton = CreateLaboratoryHeaderZoomButton("+");
+            _zoomInButton.Click += (s, e) => StepLaboratoryZoomIn();
+            _headerLayout.AddView(_zoomInButton, new LinearLayout.LayoutParams(Dp(36), Dp(34))
+            {
+                RightMargin = Dp(8)
+            });
+
             _crouchButton = new global::Android.Widget.Button(this)
             {
                 Text = "Crouch",
@@ -192,6 +225,7 @@ public class OpenGlActivity : AndroidActivity
                 RightMargin = Dp(8)
             };
             _headerLayout.AddView(_crouchButton, crouchParams);
+            UpdateLaboratoryZoomButtons(force: true);
         }
 
         // Compact Close button
@@ -228,7 +262,6 @@ public class OpenGlActivity : AndroidActivity
         {
             Gravity = GravityFlags.Top
         };
-        rootLayout.AddView(_headerLayout, headerParams);
         if ((_sceneMode is GameSceneMode.Labyrinth or GameSceneMode.Laboratory) && touchControlMode == TouchControlMode.MultiTouch)
             AddMultiTouchControls(rootLayout, basePadH, basePadV);
         else
@@ -237,9 +270,17 @@ public class OpenGlActivity : AndroidActivity
                 basePadH,
                 basePadV,
                 touchControlMode != TouchControlMode.None);
+
+        if (_sceneMode == GameSceneMode.Laboratory)
+            AddLaboratoryLoadingOverlay(rootLayout);
+
+        rootLayout.AddView(_headerLayout, headerParams);
         SetupControlLoop();
 
         SetContentView(rootLayout);
+
+        if (_sceneMode == GameSceneMode.Laboratory)
+            StartLaboratorySceneLoad();
     }
 
     private void AddMultiTouchControls(FrameLayout rootLayout, int headerBasePadH, int headerBasePadV)
@@ -648,7 +689,11 @@ public class OpenGlActivity : AndroidActivity
             ((discrete & TouchControlAction.LookDown) != 0 ? 1f : 0f);
 
         if (moveInput == 0f && turnInput == 0f && strafeInput == 0f && lookVerticalInput == 0f)
+        {
+            if (_sceneMode == GameSceneMode.Laboratory)
+                UpdateLaboratoryZoomButtons();
             return;
+        }
 
         if (_sceneMode == GameSceneMode.SpaceDemo)
         {
@@ -670,6 +715,7 @@ public class OpenGlActivity : AndroidActivity
             if (turnInput != 0f) _laboratory.Rotate(-rotateSpeed * turnInput * dt);
             if (strafeInput != 0f) _laboratory.MoveSideways(moveSpeed * strafeInput * dt);
             if (lookVerticalInput != 0f) _laboratory.LookVertical(rotateSpeed * lookVerticalInput * dt);
+            UpdateLaboratoryZoomButtons();
             return;
         }
 
@@ -693,6 +739,22 @@ public class OpenGlActivity : AndroidActivity
         {
             if (e == null || e.RepeatCount == 0)
                 ToggleLaboratoryCrouch();
+            return true;
+        }
+
+        if (_sceneMode == GameSceneMode.Laboratory &&
+            (keyCode is Keycode.Plus or Keycode.Equals or Keycode.NumpadAdd || e?.UnicodeChar == '+'))
+        {
+            if (e == null || e.RepeatCount == 0)
+                StepLaboratoryZoomIn();
+            return true;
+        }
+
+        if (_sceneMode == GameSceneMode.Laboratory &&
+            (keyCode is Keycode.Minus or Keycode.NumpadSubtract || e?.UnicodeChar == '-'))
+        {
+            if (e == null || e.RepeatCount == 0)
+                StepLaboratoryZoomOut();
             return true;
         }
 
@@ -793,6 +855,228 @@ public class OpenGlActivity : AndroidActivity
             button.Background = CreateButtonBackground(pressed: false);
     }
 
+    private void AddLaboratoryLoadingOverlay(FrameLayout rootLayout)
+    {
+        _loadingOverlay = new FrameLayout(this)
+        {
+            Clickable = true,
+            Focusable = true
+        };
+        _loadingOverlay.SetBackgroundColor(global::Android.Graphics.Color.Argb(232, 6, 10, 18));
+
+        var cardBackground = new GradientDrawable();
+        cardBackground.SetShape(ShapeType.Rectangle);
+        cardBackground.SetCornerRadius(Dp(18));
+        cardBackground.SetColor(global::Android.Graphics.Color.Argb(245, 16, 24, 39));
+        cardBackground.SetStroke(Dp(1.5f), global::Android.Graphics.Color.Argb(200, 34, 211, 238));
+
+        var card = new LinearLayout(this)
+        {
+            Orientation = Orientation.Vertical,
+            Background = cardBackground
+        };
+        card.SetPadding(Dp(24), Dp(22), Dp(24), Dp(22));
+        card.SetGravity(GravityFlags.CenterHorizontal);
+
+        var titleLabel = new TextView(this)
+        {
+            Text = "Loading Laboratory...",
+            TextSize = 18,
+            Typeface = Typeface.DefaultBold
+        };
+        titleLabel.SetTextColor(global::Android.Graphics.Color.Rgb(248, 250, 252));
+        card.AddView(titleLabel, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WrapContent,
+            ViewGroup.LayoutParams.WrapContent)
+        {
+            BottomMargin = Dp(8)
+        });
+
+        _loadingStatusLabel = new TextView(this)
+        {
+            Text = "Preparing laboratory...",
+            TextSize = 13
+        };
+        _loadingStatusLabel.SetTextColor(global::Android.Graphics.Color.Rgb(148, 163, 184));
+        card.AddView(_loadingStatusLabel, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WrapContent,
+            ViewGroup.LayoutParams.WrapContent)
+        {
+            BottomMargin = Dp(14)
+        });
+
+        var trackDrawable = new GradientDrawable();
+        trackDrawable.SetShape(ShapeType.Rectangle);
+        trackDrawable.SetCornerRadius(Dp(6));
+        trackDrawable.SetColor(global::Android.Graphics.Color.Argb(255, 30, 41, 59));
+
+        var fillDrawable = new GradientDrawable();
+        fillDrawable.SetShape(ShapeType.Rectangle);
+        fillDrawable.SetCornerRadius(Dp(6));
+        fillDrawable.SetColor(global::Android.Graphics.Color.Argb(255, 34, 211, 238));
+
+        var clipFill = new ClipDrawable(fillDrawable, GravityFlags.Left, ClipDrawableOrientation.Horizontal);
+        var layerDrawable = new LayerDrawable([trackDrawable, clipFill]);
+        layerDrawable.SetId(0, global::Android.Resource.Id.Background);
+        layerDrawable.SetId(1, global::Android.Resource.Id.Progress);
+
+        _loadingProgressBar = new global::Android.Widget.ProgressBar(
+            this,
+            null,
+            global::Android.Resource.Attribute.ProgressBarStyleHorizontal)
+        {
+            Indeterminate = false,
+            Max = 100,
+            Progress = 0,
+            ProgressDrawable = layerDrawable
+        };
+        card.AddView(_loadingProgressBar, new LinearLayout.LayoutParams(
+            Dp(260),
+            Dp(10))
+        {
+            BottomMargin = Dp(10)
+        });
+
+        _loadingPercentLabel = new TextView(this)
+        {
+            Text = "0%",
+            TextSize = 13,
+            Typeface = Typeface.DefaultBold
+        };
+        _loadingPercentLabel.SetTextColor(global::Android.Graphics.Color.Rgb(103, 232, 249));
+        card.AddView(_loadingPercentLabel, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WrapContent,
+            ViewGroup.LayoutParams.WrapContent));
+
+        var cardParams = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WrapContent,
+            ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Center
+        };
+        _loadingOverlay.AddView(card, cardParams);
+
+        rootLayout.AddView(_loadingOverlay, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent,
+            ViewGroup.LayoutParams.MatchParent));
+    }
+
+    private void StartLaboratorySceneLoad()
+    {
+        _laboratoryLoadCts?.Cancel();
+        _laboratoryLoadCts?.Dispose();
+        _laboratoryLoadCts = new CancellationTokenSource();
+        var token = _laboratoryLoadCts.Token;
+
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                var scene = LaboratoryScene.CreateScene(ReportLaboratoryLoadingProgress, token);
+                if (!token.IsCancellationRequested)
+                    _laboratoryRenderer?.SetScene(scene);
+            }
+            catch (System.OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                RunOnUiThread(() =>
+                {
+                    if (IsFinishing || IsDestroyed)
+                        return;
+                    if (_loadingStatusLabel != null)
+                        _loadingStatusLabel.Text = $"Load failed: {ex.Message}";
+                });
+            }
+        }, token);
+    }
+
+    private void ReportLaboratoryLoadingProgress(float progress, string status)
+    {
+        var percent = (int)MathF.Round(Math.Clamp(progress, 0f, 1f) * 100f);
+        RunOnUiThread(() =>
+        {
+            if (IsFinishing || IsDestroyed)
+                return;
+            if (_loadingProgressBar != null)
+                _loadingProgressBar.Progress = percent;
+            if (_loadingPercentLabel != null)
+                _loadingPercentLabel.Text = $"{percent}%";
+            if (_loadingStatusLabel != null)
+                _loadingStatusLabel.Text = status;
+        });
+    }
+
+    private void OnLaboratorySceneReady()
+    {
+        RunOnUiThread(() =>
+        {
+            if (IsFinishing || IsDestroyed)
+                return;
+            if (_loadingOverlay != null)
+                _loadingOverlay.Visibility = ViewStates.Gone;
+            UpdateLaboratoryZoomButtons(force: true);
+        });
+    }
+
+    private global::Android.Widget.Button CreateLaboratoryHeaderZoomButton(string label)
+    {
+        var button = new global::Android.Widget.Button(this)
+        {
+            Text = label,
+            TextSize = 15,
+            Typeface = Typeface.DefaultBold,
+            Background = CreateCrouchButtonBackground(crouching: false),
+            Focusable = false,
+            FocusableInTouchMode = false
+        };
+        button.SetTextColor(global::Android.Graphics.Color.White);
+        button.SetAllCaps(false);
+        button.SetMinimumWidth(0);
+        button.SetMinimumHeight(0);
+        button.SetMinWidth(0);
+        button.SetMinHeight(0);
+        button.SetPadding(0, 0, 0, 0);
+        return button;
+    }
+
+    private void StepLaboratoryZoomIn()
+    {
+        _laboratory.ZoomIn();
+        UpdateLaboratoryZoomButtons();
+    }
+
+    private void StepLaboratoryZoomOut()
+    {
+        _laboratory.ZoomOut();
+        UpdateLaboratoryZoomButtons();
+    }
+
+    private void UpdateLaboratoryZoomButtons(bool force = false)
+    {
+        if (_zoomInButton == null || _zoomOutButton == null)
+            return;
+
+        var canIn = _laboratory.CanZoomIn;
+        var canOut = _laboratory.CanZoomOut;
+        var active = _laboratory.ZoomLevel > 1e-4f;
+        if (!force && canIn == _lastZoomCanIn && canOut == _lastZoomCanOut && active == _lastZoomActive)
+            return;
+
+        _lastZoomCanIn = canIn;
+        _lastZoomCanOut = canOut;
+        _lastZoomActive = active;
+
+        _zoomInButton.Enabled = canIn;
+        _zoomInButton.Alpha = canIn ? 1f : 0.42f;
+        _zoomInButton.Background = CreateCrouchButtonBackground(crouching: active);
+
+        _zoomOutButton.Enabled = canOut;
+        _zoomOutButton.Alpha = canOut ? 1f : 0.42f;
+        _zoomOutButton.Background = CreateCrouchButtonBackground(crouching: active);
+    }
+
     private void ToggleLaboratoryCrouch()
     {
         var crouching = _laboratory.ToggleCrouch();
@@ -851,7 +1135,7 @@ public class OpenGlActivity : AndroidActivity
         {
             _objectiveLabel.Text = _sceneMode == GameSceneMode.SpaceDemo
                 ? LocalizationManager.GetString("EnterpriseInOrbit")
-                : "W/S move · A/D strafe · drag to turn";
+                : "W/S move · A/D strafe · C crouch · +/- zoom";
             return;
         }
 
@@ -892,6 +1176,9 @@ public class OpenGlActivity : AndroidActivity
 
     protected override void OnDestroy()
     {
+        _laboratoryLoadCts?.Cancel();
+        _laboratoryLoadCts?.Dispose();
+        _laboratoryLoadCts = null;
         _game.LevelCompleted -= OnLevelCompleted;
         _game.SoundRequested -= _soundPlayer.Play;
         _soundPlayer.PlaybackFinished -= _game.NotifySoundPlaybackFinished;

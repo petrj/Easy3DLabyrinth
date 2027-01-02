@@ -349,13 +349,23 @@ internal sealed class LaboratoryCharacterAnimator
         // Match the soldier's natural stride cadence (~1.55 m per full 2-step cycle).
         var phase = playerSnapshot.WalkDistance * (MathF.Tau / 1.55f);
         var crouchWeight = SmoothStep(playerSnapshot.CrouchBlend);
+        var zoomWeight = SmoothStep(playerSnapshot.ZoomBlend);
 
         characterWorldTransform = Matrix4x4.CreateRotationY(yawRadians)
             * Matrix4x4.CreateTranslation(playerSnapshot.Position.X, 0f, playerSnapshot.Position.Y);
 
         if (bones.Length > 1)
         {
-            EvaluatePlayerBones(bones, phase, _playerStrideBlend, crouchWeight, elapsedSeconds, instance.PhaseOffset, skinMatrices);
+            EvaluatePlayerBones(
+                bones,
+                phase,
+                _playerStrideBlend,
+                crouchWeight,
+                zoomWeight,
+                playerSnapshot.Pitch,
+                elapsedSeconds,
+                instance.PhaseOffset,
+                skinMatrices);
         }
         else
         {
@@ -368,6 +378,8 @@ internal sealed class LaboratoryCharacterAnimator
         float phase,
         float strideWeight,
         float crouchWeight,
+        float zoomWeight,
+        float pitchDegrees,
         float elapsedSeconds,
         float phaseOffset,
         Matrix4x4[] skinMatrices)
@@ -375,7 +387,7 @@ internal sealed class LaboratoryCharacterAnimator
         var sinP = MathF.Sin(phase);
         var cosP = MathF.Cos(phase);
         var cos2P = MathF.Cos(2f * phase);
-        var glance = MathF.Sin(elapsedSeconds * 0.65f + phaseOffset * 1.7f);
+        var glance = MathF.Sin(elapsedSeconds * 0.65f + phaseOffset * 1.7f) * (1f - zoomWeight);
         var breathe = MathF.Sin(elapsedSeconds * 1.8f + phaseOffset);
 
         for (var i = 0; i < bones.Length; i++)
@@ -386,6 +398,12 @@ internal sealed class LaboratoryCharacterAnimator
             var rotation = crouchWeight > 1e-4f
                 ? Quaternion.Slerp(standRot, GetCrouchBoneRotation(bone.Name, sinP, cosP, strideWeight, breathe), crouchWeight)
                 : standRot;
+            if (zoomWeight > 1e-4f)
+            {
+                var inspectRot = GetInspectZoomBoneRotation(bone.Name, zoomWeight, crouchWeight, pitchDegrees);
+                if (inspectRot != Quaternion.Identity)
+                    rotation = inspectRot * rotation;
+            }
             if (rotation != Quaternion.Identity)
                 local = Matrix4x4.CreateFromQuaternion(rotation) * local;
 
@@ -402,6 +420,34 @@ internal sealed class LaboratoryCharacterAnimator
 
         for (var i = bones.Length; i < skinMatrices.Length; i++)
             skinMatrices[i] = Matrix4x4.Identity;
+    }
+
+    private static Quaternion GetInspectZoomBoneRotation(
+        string boneName,
+        float zoomWeight,
+        float crouchWeight,
+        float pitchDegrees)
+    {
+        var spineScale = Lerp(1f, 0.45f, crouchWeight);
+        var spine1 = 8f * spineScale * zoomWeight;
+        var spine2 = 10f * spineScale * zoomWeight;
+        var spine3 = 10f * spineScale * zoomWeight;
+        var neckForward = Lerp(14f, 16f, crouchWeight) * zoomWeight;
+        var totalForwardLean = spine1 + spine2 + spine3 + neckForward;
+        var headLookPitch = Math.Clamp(pitchDegrees, -45f, 45f) * 0.4f * zoomWeight;
+
+        return boneName switch
+        {
+            "spine_01" => RotX(spine1),
+            "spine_02" => RotX(spine2),
+            "spine_03" => RotX(spine3),
+            "neck_01" => RotX(neckForward),
+            // Keep the head level and aimed toward look pitch while the upper body and neck lean forward.
+            "head" => RotX(-totalForwardLean - headLookPitch),
+            // Counter-rotate relaxed standing arms slightly so they hang naturally while leaning in.
+            "upperarm_l" or "upperarm_r" => RotX(-14f * zoomWeight * (1f - crouchWeight)),
+            _ => Quaternion.Identity
+        };
     }
 
     private static Quaternion GetCrouchBoneRotation(

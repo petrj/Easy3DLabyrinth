@@ -127,7 +127,9 @@ internal static class LaboratoryProps
         (new Vector3(3.5f, 0f, -7.2f), 0f)
     ];
 
-    public static (LaboratoryPropInstance[] Instances, LaboratoryCharacterTexture[] Textures) LoadAll()
+    public static (LaboratoryPropInstance[] Instances, LaboratoryCharacterTexture[] Textures) LoadAll(
+        Action<int, int, string>? onProgress = null,
+        CancellationToken cancellationToken = default)
     {
         var assetPaths = LaboratoryCharacterModel.DiscoverGlbAssetPaths(PropsDirectory);
         if (assetPaths.Length == 0)
@@ -139,8 +141,10 @@ internal static class LaboratoryProps
 
         for (var i = 0; i < assetPaths.Length; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var assetPath = assetPaths[i];
             var fileName = Path.GetFileName(assetPath);
+            onProgress?.Invoke(i, assetPaths.Length, fileName);
             var model = LaboratoryCharacterModel.LoadSkinnedProp(
                 assetPath,
                 $"prop_{i}",
@@ -148,6 +152,7 @@ internal static class LaboratoryProps
                 minRealisticExtent: 0.10f,
                 maxRealisticExtent: 6.0f);
             textures.AddRange(model.Textures);
+            onProgress?.Invoke(i + 1, assetPaths.Length, fileName);
 
             if (CuratedLayouts.TryGetValue(fileName, out var placements))
             {

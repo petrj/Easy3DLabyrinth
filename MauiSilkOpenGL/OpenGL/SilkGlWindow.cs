@@ -69,6 +69,7 @@ public class SilkGlWindow : IDisposable
     private Timer? _moveTimer = null;
     private Dictionary<Key, bool> _keyStates = new();
     private readonly object _keyLock = new object();
+    private char _suppressNextZoomChar;
     private Vector2D<int> _framebufferSize;
 #if WINDOWS
     private int _screenshotRequested;
@@ -253,6 +254,7 @@ public class SilkGlWindow : IDisposable
                 {
                     keyboard.KeyDown -= OnKeyDown;
                     keyboard.KeyUp -= OnKeyUp;
+                    keyboard.KeyChar -= OnKeyChar;
                 }
                 foreach (var mouse in _inputContext.Mice)
                 {
@@ -326,6 +328,7 @@ public class SilkGlWindow : IDisposable
         {
             keyboard.KeyDown += OnKeyDown;
             keyboard.KeyUp += OnKeyUp;
+            keyboard.KeyChar += OnKeyChar;
         }
 
         _fpsStopwatch.Start();
@@ -362,7 +365,14 @@ public class SilkGlWindow : IDisposable
             _laboratoryRenderer?.Render(_window);
         else
             _labyrinthRenderer?.Render(_window);
-        _headerOverlay?.Render(_window, SceneMode, Game, _activeOverlayButton, _showOnScreenControls);
+        LaboratorySnapshot? laboratorySnapshot = SceneMode == GameSceneMode.Laboratory
+            ? Laboratory.CreateSnapshot()
+            : null;
+        (float Progress, string Status)? loadingState = SceneMode == GameSceneMode.Laboratory &&
+            _laboratoryRenderer is { IsReady: false }
+            ? _laboratoryRenderer.GetLoadingState()
+            : null;
+        _headerOverlay?.Render(_window, SceneMode, Game, _activeOverlayButton, _showOnScreenControls, laboratorySnapshot, loadingState);
 
 #if WINDOWS
         if (System.Threading.Interlocked.Exchange(ref _screenshotRequested, 0) != 0)
@@ -467,6 +477,7 @@ public class SilkGlWindow : IDisposable
         {
             lock (_keyLock)
             {
+                _suppressNextZoomChar = '\0';
                 if (!_keyStates.TryGetValue(key, out var wasDown) || !wasDown)
                     Laboratory.ToggleCrouch();
                 _keyStates[key] = true;
@@ -474,10 +485,62 @@ public class SilkGlWindow : IDisposable
             return;
         }
 
+        if (SceneMode == GameSceneMode.Laboratory && key is Key.KeypadAdd or Key.Equal)
+        {
+            lock (_keyLock)
+            {
+                if (!_keyStates.TryGetValue(key, out var wasDown) || !wasDown)
+                {
+                    Laboratory.ZoomIn();
+                    _suppressNextZoomChar = '+';
+                }
+                _keyStates[key] = true;
+            }
+            return;
+        }
+
+        if (SceneMode == GameSceneMode.Laboratory && key is Key.KeypadSubtract or Key.Minus)
+        {
+            lock (_keyLock)
+            {
+                if (!_keyStates.TryGetValue(key, out var wasDown) || !wasDown)
+                {
+                    Laboratory.ZoomOut();
+                    _suppressNextZoomChar = '-';
+                }
+                _keyStates[key] = true;
+            }
+            return;
+        }
+
         lock (_keyLock)
         {
+            _suppressNextZoomChar = '\0';
             _keyStates[key] = true;
         }
+    }
+
+    private void OnKeyChar(IKeyboard keyboard, char character)
+    {
+        if (SceneMode != GameSceneMode.Laboratory)
+            return;
+
+        if (character != '+' && character != '-')
+            return;
+
+        lock (_keyLock)
+        {
+            if (_suppressNextZoomChar == character)
+            {
+                _suppressNextZoomChar = '\0';
+                return;
+            }
+        }
+
+        if (character == '+')
+            Laboratory.ZoomIn();
+        else
+            Laboratory.ZoomOut();
     }
 
 #if WINDOWS
@@ -570,9 +633,27 @@ public class SilkGlWindow : IDisposable
         if (button != Silk.NET.Input.MouseButton.Left || _capturedMouse != null)
             return;
 
-        var overlayButton = _showOnScreenControls && _window != null && _headerOverlay != null
-            ? _headerOverlay.HitTest(_window, mouse.Position.X, mouse.Position.Y, _showOnScreenControls)
+        if (SceneMode == GameSceneMode.Laboratory && _laboratoryRenderer is { IsReady: false })
+            return;
+
+        var overlayButton = _window != null && _headerOverlay != null
+            ? _headerOverlay.HitTest(_window, SceneMode, mouse.Position.X, mouse.Position.Y, _showOnScreenControls)
             : OverlayControlButton.None;
+
+        if (SceneMode == GameSceneMode.Laboratory &&
+            overlayButton is OverlayControlButton.ZoomIn or OverlayControlButton.ZoomOut or OverlayControlButton.Crouch)
+        {
+            if (overlayButton == OverlayControlButton.ZoomIn)
+                Laboratory.ZoomIn();
+            else if (overlayButton == OverlayControlButton.ZoomOut)
+                Laboratory.ZoomOut();
+            else
+                Laboratory.ToggleCrouch();
+
+            _isPointerDown = true;
+            _activeOverlayButton = overlayButton;
+            return;
+        }
 
         if (SceneMode == GameSceneMode.Labyrinth && overlayButton == OverlayControlButton.None)
         {
@@ -628,10 +709,16 @@ public class SilkGlWindow : IDisposable
             return;
         }
 
-        if (!_isPointerDown || !_showOnScreenControls || _window == null || _headerOverlay == null)
+        if (!_isPointerDown || _window == null || _headerOverlay == null)
             return;
 
-        _activeOverlayButton = _headerOverlay.HitTest(_window, position.X, position.Y, _showOnScreenControls);
+        if (_activeOverlayButton is OverlayControlButton.ZoomIn or OverlayControlButton.ZoomOut or OverlayControlButton.Crouch)
+            return;
+
+        if (!_showOnScreenControls)
+            return;
+
+        _activeOverlayButton = _headerOverlay.HitTest(_window, SceneMode, position.X, position.Y, _showOnScreenControls);
     }
 
     private void CaptureMouseLook(IMouse mouse)

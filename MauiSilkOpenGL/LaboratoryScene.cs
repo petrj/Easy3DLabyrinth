@@ -60,7 +60,11 @@ public sealed class LaboratoryModel
     private double _lastMoveSeconds = -10.0;
     private bool _isCrouching;
     private float _crouchBlend;
-    private double _lastCrouchSampleSeconds;
+    private float _zoomTarget;
+    private float _zoomBlend;
+    private double _lastPoseSampleSeconds;
+
+    private const float ZoomStep = 0.20f;
 
     public LaboratoryModel() => Reset();
 
@@ -73,13 +77,83 @@ public sealed class LaboratoryModel
         }
     }
 
+    public bool IsMoving
+    {
+        get
+        {
+            lock (_sync)
+                return IsMovingLocked();
+        }
+    }
+
+    public float ZoomLevel
+    {
+        get
+        {
+            lock (_sync)
+                return _zoomTarget;
+        }
+    }
+
+    public bool CanZoomIn
+    {
+        get
+        {
+            lock (_sync)
+                return !IsMovingLocked() && _zoomTarget < 1f - 1e-4f;
+        }
+    }
+
+    public bool CanZoomOut
+    {
+        get
+        {
+            lock (_sync)
+                return !IsMovingLocked() && _zoomTarget > 1e-4f;
+        }
+    }
+
     public bool ToggleCrouch()
     {
         lock (_sync)
         {
-            UpdateCrouchBlendLocked();
+            UpdatePoseBlendsLocked();
             _isCrouching = !_isCrouching;
             return _isCrouching;
+        }
+    }
+
+    public bool ZoomIn()
+    {
+        lock (_sync)
+        {
+            UpdatePoseBlendsLocked();
+            if (IsMovingLocked())
+                return false;
+
+            var next = MathF.Min(1f, MathF.Round((_zoomTarget + ZoomStep) * 100f) / 100f);
+            if (next <= _zoomTarget + 1e-4f)
+                return false;
+
+            _zoomTarget = next;
+            return true;
+        }
+    }
+
+    public bool ZoomOut()
+    {
+        lock (_sync)
+        {
+            UpdatePoseBlendsLocked();
+            if (IsMovingLocked())
+                return false;
+
+            var next = MathF.Max(0f, MathF.Round((_zoomTarget - ZoomStep) * 100f) / 100f);
+            if (next >= _zoomTarget - 1e-4f)
+                return false;
+
+            _zoomTarget = next;
+            return true;
         }
     }
 
@@ -87,9 +161,18 @@ public sealed class LaboratoryModel
     {
         lock (_sync)
         {
-            UpdateCrouchBlendLocked();
-            var isMoving = _movementClock.Elapsed.TotalSeconds - _lastMoveSeconds < 0.18;
-            return new LaboratorySnapshot(_position, _yaw, _pitch, _walkDistance, isMoving, _crouchBlend, _isCrouching);
+            UpdatePoseBlendsLocked();
+            var isMoving = IsMovingLocked();
+            return new LaboratorySnapshot(
+                _position,
+                _yaw,
+                _pitch,
+                _walkDistance,
+                isMoving,
+                _crouchBlend,
+                _isCrouching,
+                _zoomBlend,
+                _zoomTarget);
         }
     }
 
@@ -104,7 +187,9 @@ public sealed class LaboratoryModel
             _lastMoveSeconds = -10.0;
             _isCrouching = false;
             _crouchBlend = 0f;
-            _lastCrouchSampleSeconds = _movementClock.Elapsed.TotalSeconds;
+            _zoomTarget = 0f;
+            _zoomBlend = 0f;
+            _lastPoseSampleSeconds = _movementClock.Elapsed.TotalSeconds;
         }
     }
 
@@ -112,7 +197,7 @@ public sealed class LaboratoryModel
     {
         lock (_sync)
         {
-            UpdateCrouchBlendLocked();
+            UpdatePoseBlendsLocked();
             var speed = WalkSpeed * (1f - 0.44f * _crouchBlend);
             var yaw = _yaw * (MathF.PI / 180f);
             TryMove(new Vector2(MathF.Sin(yaw), MathF.Cos(yaw)) * amount * speed);
@@ -123,24 +208,34 @@ public sealed class LaboratoryModel
     {
         lock (_sync)
         {
-            UpdateCrouchBlendLocked();
+            UpdatePoseBlendsLocked();
             var speed = WalkSpeed * (1f - 0.44f * _crouchBlend);
             var yaw = _yaw * (MathF.PI / 180f);
             TryMove(new Vector2(MathF.Cos(yaw), -MathF.Sin(yaw)) * amount * speed);
         }
     }
 
-    private void UpdateCrouchBlendLocked()
+    private bool IsMovingLocked() =>
+        _movementClock.Elapsed.TotalSeconds - _lastMoveSeconds < 0.18;
+
+    private void UpdatePoseBlendsLocked()
     {
         var now = _movementClock.Elapsed.TotalSeconds;
-        var dt = (float)Math.Clamp(now - _lastCrouchSampleSeconds, 0.0, 0.1);
-        _lastCrouchSampleSeconds = now;
-        var target = _isCrouching ? 1f : 0f;
-        const float transitionSpeed = 5.2f; // ~0.19s smooth crouch/stand transition
-        if (_crouchBlend < target)
-            _crouchBlend = MathF.Min(target, _crouchBlend + dt * transitionSpeed);
-        else if (_crouchBlend > target)
-            _crouchBlend = MathF.Max(target, _crouchBlend - dt * transitionSpeed);
+        var dt = (float)Math.Clamp(now - _lastPoseSampleSeconds, 0.0, 0.1);
+        _lastPoseSampleSeconds = now;
+
+        var crouchTarget = _isCrouching ? 1f : 0f;
+        const float crouchTransitionSpeed = 5.2f; // ~0.19s smooth crouch/stand transition
+        if (_crouchBlend < crouchTarget)
+            _crouchBlend = MathF.Min(crouchTarget, _crouchBlend + dt * crouchTransitionSpeed);
+        else if (_crouchBlend > crouchTarget)
+            _crouchBlend = MathF.Max(crouchTarget, _crouchBlend - dt * crouchTransitionSpeed);
+
+        const float zoomTransitionSpeed = 4.2f; // smooth inspect lean & camera zoom
+        if (_zoomBlend < _zoomTarget)
+            _zoomBlend = MathF.Min(_zoomTarget, _zoomBlend + dt * zoomTransitionSpeed);
+        else if (_zoomBlend > _zoomTarget)
+            _zoomBlend = MathF.Max(_zoomTarget, _zoomBlend - dt * zoomTransitionSpeed);
     }
 
     public void Rotate(float degrees)
@@ -171,6 +266,7 @@ public sealed class LaboratoryModel
         {
             _walkDistance += moved * (1f + 0.35f * _crouchBlend);
             _lastMoveSeconds = _movementClock.Elapsed.TotalSeconds;
+            _zoomTarget = 0f;
         }
     }
 
@@ -218,7 +314,9 @@ public readonly record struct LaboratorySnapshot(
     float WalkDistance = 0f,
     bool IsMoving = false,
     float CrouchBlend = 0f,
-    bool IsCrouching = false);
+    bool IsCrouching = false,
+    float ZoomBlend = 0f,
+    float ZoomTarget = 0f);
 
 internal readonly record struct LaboratoryMeshBatch(string? Texture, int FirstVertex, int VertexCount, bool Transparent = false);
 
@@ -233,7 +331,8 @@ internal sealed record LaboratorySceneData(
     LaboratoryPropInstance[] Props,
     LaboratoryCharacterInstance[] Characters,
     LaboratoryCharacterTexture[] AssetTextures,
-    bool HasPlayerCharacter);
+    bool HasPlayerCharacter,
+    LaboratoryCharacterTexture[]? RoomTextures = null);
 
 internal static class LaboratoryScene
 {
@@ -270,11 +369,38 @@ internal static class LaboratoryScene
     private const float ThirdPersonCameraDistance = 1.90f;
     private const float ThirdPersonCameraHeightAboveHead = 0.52f;
     private const float ThirdPersonCrouchHeightAboveHead = 0.44f;
+    private const float DefaultFieldOfViewDegrees = 45f;
+    private const float InspectMidFieldOfViewDegrees = 34f;
+    private const float InspectMaxFieldOfViewDegrees = 18f;
+    private const float InspectStandHeadForwardOffset = 0.24f;
+    private const float InspectCrouchHeadForwardOffset = 0.18f;
+    private const float InspectStandHeadVerticalOffset = -0.06f;
+    private const float InspectCrouchHeadVerticalOffset = -0.08f;
+    private const float InspectHeadPassThreshold = 0.55f;
+    private const float InspectHidePlayerThreshold = 0.44f;
+    private const float ThirdPersonInspectEyeHeightOffset = -0.06f;
+    private const float ThirdPersonInspectForwardBeyondHead = 0.24f;
     private const int FloatsPerVertex = 8;
     private const int DefaultCharactersPerRow = 5;
     private const float DefaultCharacterSpacing = 2.7f;
     private const float MaxCharacterRowSpan = 13.0f;
     private static readonly float[] CharacterRowZ = [0f, -1.7f, -5.0f, -6.8f, -8.6f, 2.0f, 7.0f, 8.8f];
+
+    internal static bool ShouldHidePlayerCharacter(LaboratorySnapshot snapshot) =>
+        snapshot.ZoomBlend >= InspectHidePlayerThreshold;
+
+    internal static float ComputeFieldOfViewDegrees(LaboratorySnapshot snapshot)
+    {
+        var zoomT = Math.Clamp(snapshot.ZoomBlend, 0f, 1f);
+        if (zoomT <= InspectHeadPassThreshold)
+        {
+            var u = zoomT / InspectHeadPassThreshold;
+            return Lerp(DefaultFieldOfViewDegrees, InspectMidFieldOfViewDegrees, u);
+        }
+
+        var v = (zoomT - InspectHeadPassThreshold) / (1f - InspectHeadPassThreshold);
+        return Lerp(InspectMidFieldOfViewDegrees, InspectMaxFieldOfViewDegrees, v);
+    }
 
     internal static void ComputeCamera(
         LaboratorySnapshot snapshot,
@@ -282,34 +408,75 @@ internal static class LaboratoryScene
         out Vector3 camera,
         out Vector3 target)
     {
-        var yaw = snapshot.Yaw * (MathF.PI / 180f);
-        var pitch = snapshot.Pitch * (MathF.PI / 180f);
+        const float degToRad = MathF.PI / 180f;
+        var yaw = snapshot.Yaw * degToRad;
+        var pitch = snapshot.Pitch * degToRad;
         var cosPitch = MathF.Cos(pitch);
-        var forward = new Vector3(MathF.Sin(yaw) * cosPitch, MathF.Sin(pitch), MathF.Cos(yaw) * cosPitch);
+        var flatForward = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+        var forward = new Vector3(flatForward.X * cosPitch, MathF.Sin(pitch), flatForward.Z * cosPitch);
 
         var crouchT = Math.Clamp(snapshot.CrouchBlend, 0f, 1f);
         crouchT = crouchT * crouchT * (3f - 2f * crouchT);
 
+        var zoomT = Math.Clamp(snapshot.ZoomBlend, 0f, 1f);
+
+        var headForwardOffset = Lerp(InspectStandHeadForwardOffset, InspectCrouchHeadForwardOffset, crouchT) * zoomT;
+        var headVerticalOffset = Lerp(InspectStandHeadVerticalOffset, InspectCrouchHeadVerticalOffset, crouchT) * zoomT;
+
         if (!thirdPerson)
         {
-            var eyeHeight = Lerp(PlayerEyeHeight, PlayerCrouchEyeHeight, crouchT);
-            camera = new Vector3(snapshot.Position.X, eyeHeight, snapshot.Position.Y);
+            var eyeHeight = Lerp(PlayerEyeHeight, PlayerCrouchEyeHeight, crouchT) + headVerticalOffset;
+            var originFp = new Vector3(snapshot.Position.X, eyeHeight, snapshot.Position.Y);
+            var desiredFp = originFp + flatForward * (headForwardOffset + ThirdPersonInspectForwardBeyondHead * zoomT);
+            camera = ClampCameraRayToRoom(originFp, desiredFp, wallMargin: 0.14f, minT: 0f);
             target = camera + forward;
             return;
         }
 
-        // Third-person camera positioned above and behind the player's head, lowering smoothly when crouched.
-        var pivotHeight = Lerp(ThirdPersonPivotHeight, ThirdPersonCrouchPivotHeight, crouchT);
-        var heightAboveHead = Lerp(ThirdPersonCameraHeightAboveHead, ThirdPersonCrouchHeightAboveHead, crouchT);
-        var pivot = new Vector3(snapshot.Position.X, pivotHeight, snapshot.Position.Y);
-        var desiredOffset = -forward * ThirdPersonCameraDistance + new Vector3(0f, heightAboveHead, 0f);
+        // Third-person camera starts above and behind the player's head, then smoothly advances with the
+        // player's leaning head and moves right past eye position for an unobstructed close-up inspect view.
+        var pivotHeight = Lerp(ThirdPersonPivotHeight, ThirdPersonCrouchPivotHeight, crouchT) + headVerticalOffset;
+        var baseHeightAboveHead = Lerp(ThirdPersonCameraHeightAboveHead, ThirdPersonCrouchHeightAboveHead, crouchT);
+
+        float cameraDistance;
+        float heightAboveHead;
+        if (zoomT <= InspectHeadPassThreshold)
+        {
+            var u = zoomT / InspectHeadPassThreshold;
+            cameraDistance = Lerp(ThirdPersonCameraDistance, 0f, u);
+            heightAboveHead = Lerp(baseHeightAboveHead, ThirdPersonInspectEyeHeightOffset, u);
+        }
+        else
+        {
+            var v = (zoomT - InspectHeadPassThreshold) / (1f - InspectHeadPassThreshold);
+            cameraDistance = Lerp(0f, -ThirdPersonInspectForwardBeyondHead, v);
+            heightAboveHead = ThirdPersonInspectEyeHeightOffset;
+        }
+
+        var origin = new Vector3(snapshot.Position.X, pivotHeight, snapshot.Position.Y);
+        var pivot = origin + flatForward * headForwardOffset;
+        var orbitPitch = Lerp(pitch, Math.Clamp(pitch, -65f * degToRad, 22f * degToRad), zoomT);
+        var cosOrbitPitch = MathF.Cos(orbitPitch);
+        var orbitForward = new Vector3(flatForward.X * cosOrbitPitch, MathF.Sin(orbitPitch), flatForward.Z * cosOrbitPitch);
+        var desiredCamera = pivot - orbitForward * cameraDistance + new Vector3(0f, heightAboveHead, 0f);
+
+        var wallMargin = Lerp(0.35f, 0.14f, zoomT);
+        var minT = cameraDistance > 0.25f ? 0.22f : 0f;
+        camera = ClampCameraRayToRoom(origin, desiredCamera, wallMargin, minT);
+
+        var aimOrigin = Vector3.Lerp(pivot, camera, zoomT);
+        target = aimOrigin + forward * 7.0f;
+    }
+
+    private static Vector3 ClampCameraRayToRoom(Vector3 origin, Vector3 desiredCamera, float wallMargin, float minT)
+    {
+        var ray = desiredCamera - origin;
         var maxT = 1.0f;
-        const float wallMargin = 0.35f;
         const float minY = 0.35f;
         const float maxY = RoomHeight - 0.28f;
 
-        var inBossOffice = pivot.X >= RoomHalfSize + BossOfficeWallThickness * 0.5f;
-        var inServerRoom = pivot.X <= -RoomHalfSize - BossOfficeWallThickness * 0.5f;
+        var inBossOffice = origin.X >= RoomHalfSize + BossOfficeWallThickness * 0.5f;
+        var inServerRoom = origin.X <= -RoomHalfSize - BossOfficeWallThickness * 0.5f;
         var minX = inBossOffice
             ? BossOfficeMinX + wallMargin
             : inServerRoom
@@ -332,12 +499,12 @@ internal static class LaboratoryScene
                 : RoomHalfSize - wallMargin;
 
         // Allow the camera ray to pass cleanly through the Boss's Office and Server Room doorways without snagging.
-        if (MathF.Abs(desiredOffset.X) > 1e-4f)
+        if (MathF.Abs(ray.X) > 1e-4f)
         {
-            var tBossDoor = (RoomHalfSize + BossOfficeWallThickness * 0.5f - pivot.X) / desiredOffset.X;
+            var tBossDoor = (RoomHalfSize + BossOfficeWallThickness * 0.5f - origin.X) / ray.X;
             if (tBossDoor > 0f && tBossDoor < 1f)
             {
-                var doorCross = pivot + desiredOffset * tBossDoor;
+                var doorCross = origin + ray * tBossDoor;
                 if (doorCross.Z >= BossDoorMinZ + 0.22f &&
                     doorCross.Z <= BossDoorMaxZ - 0.22f &&
                     doorCross.Y <= BossDoorHeight - 0.15f)
@@ -349,10 +516,10 @@ internal static class LaboratoryScene
                 }
             }
 
-            var tServerDoor = (-RoomHalfSize - BossOfficeWallThickness * 0.5f - pivot.X) / desiredOffset.X;
+            var tServerDoor = (-RoomHalfSize - BossOfficeWallThickness * 0.5f - origin.X) / ray.X;
             if (tServerDoor > 0f && tServerDoor < 1f)
             {
-                var doorCross = pivot + desiredOffset * tServerDoor;
+                var doorCross = origin + ray * tServerDoor;
                 if (doorCross.Z >= ServerDoorMinZ + 0.22f &&
                     doorCross.Z <= ServerDoorMaxZ - 0.22f &&
                     doorCross.Y <= ServerDoorHeight - 0.15f)
@@ -365,36 +532,57 @@ internal static class LaboratoryScene
             }
         }
 
-        if (MathF.Abs(desiredOffset.X) > 1e-4f)
+        if (MathF.Abs(ray.X) > 1e-4f)
         {
-            var limitX = desiredOffset.X > 0f ? maxX : minX;
-            maxT = MathF.Min(maxT, (limitX - pivot.X) / desiredOffset.X);
+            var limitX = ray.X > 0f ? maxX : minX;
+            maxT = MathF.Min(maxT, (limitX - origin.X) / ray.X);
         }
-        if (MathF.Abs(desiredOffset.Z) > 1e-4f)
+        if (MathF.Abs(ray.Z) > 1e-4f)
         {
-            var limitZ = desiredOffset.Z > 0f ? maxZ : minZ;
-            maxT = MathF.Min(maxT, (limitZ - pivot.Z) / desiredOffset.Z);
+            var limitZ = ray.Z > 0f ? maxZ : minZ;
+            maxT = MathF.Min(maxT, (limitZ - origin.Z) / ray.Z);
         }
-        if (MathF.Abs(desiredOffset.Y) > 1e-4f)
+        if (MathF.Abs(ray.Y) > 1e-4f)
         {
-            var limitY = desiredOffset.Y > 0f ? maxY : minY;
-            maxT = MathF.Min(maxT, (limitY - pivot.Y) / desiredOffset.Y);
+            var limitY = ray.Y > 0f ? maxY : minY;
+            maxT = MathF.Min(maxT, (limitY - origin.Y) / ray.Y);
         }
 
-        var t = Math.Clamp(maxT, 0.22f, 1.0f);
-        camera = pivot + desiredOffset * t;
-        target = pivot + forward * 7.0f;
+        var t = Math.Clamp(maxT, minT, 1.0f);
+        return origin + ray * t;
     }
 
-    public static LaboratorySceneData CreateScene()
+    public static LaboratorySceneData CreateScene(
+        Action<float, string>? onProgress = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        onProgress?.Invoke(0.02f, "Building laboratory rooms...");
+
         var vertices = new List<float>(4_000);
         var batches = new List<LaboratoryMeshBatch>();
 
         AddRoomShell(vertices, batches);
+        onProgress?.Invoke(0.06f, "Loading laboratory equipment...");
 
-        var (props, propTextures) = LaboratoryProps.LoadAll();
-        var weaponModels = LaboratoryWeapon.LoadAllSkinned();
+        var (props, propTextures) = LaboratoryProps.LoadAll(
+            onProgress: (done, total, name) =>
+            {
+                var frac = total > 0 ? (float)done / total : 1f;
+                onProgress?.Invoke(0.06f + frac * 0.28f, $"Loading equipment ({Math.Min(done + 1, total)}/{total})...");
+            },
+            cancellationToken: cancellationToken);
+
+        onProgress?.Invoke(0.35f, "Loading weapons...");
+        var weaponModels = LaboratoryWeapon.LoadAllSkinned(
+            onProgress: (done, total, name) =>
+            {
+                var frac = total > 0 ? (float)done / total : 1f;
+                onProgress?.Invoke(0.35f + frac * 0.07f, $"Loading weapons ({Math.Min(done + 1, total)}/{total})...");
+            },
+            cancellationToken: cancellationToken);
+
+        onProgress?.Invoke(0.42f, "Loading characters...");
         var characterModels = LaboratoryCharacterModel.LoadAllSkinned(
             staticBoneRotationsForAsset: assetPath =>
             {
@@ -406,7 +594,26 @@ internal static class LaboratoryScene
                 return null;
             },
             keepTypingFingersForAsset: assetPath =>
-                LaboratoryCharacterAnimator.GetRole(assetPath) == LaboratoryCharacterRole.OfficeWorker);
+                LaboratoryCharacterAnimator.GetRole(assetPath) == LaboratoryCharacterRole.OfficeWorker,
+            onProgress: (done, total, name) =>
+            {
+                var frac = total > 0 ? (float)done / total : 1f;
+                onProgress?.Invoke(0.42f + frac * 0.40f, $"Loading characters ({Math.Min(done + 1, total)}/{total})...");
+            },
+            cancellationToken: cancellationToken);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        onProgress?.Invoke(0.83f, "Generating room textures...");
+        var roomTextureNames = new[] { "floor", "wall", "ceiling" };
+        var roomTextures = new LaboratoryCharacterTexture[roomTextureNames.Length];
+        for (var i = 0; i < roomTextureNames.Length; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var name = roomTextureNames[i];
+            var pixels = CreateTexture(name, 512, out var texWidth, out var texHeight);
+            roomTextures[i] = new LaboratoryCharacterTexture(name, texWidth, texHeight, pixels);
+            onProgress?.Invoke(0.83f + ((i + 1f) / roomTextureNames.Length) * 0.07f, "Generating room textures...");
+        }
 
         var assetTextures = characterModels.SelectMany(model => model.Textures)
             .Concat(weaponModels.SelectMany(model => model.Textures))
@@ -533,7 +740,7 @@ internal static class LaboratoryScene
                 Role: role);
         }
 
-        return new LaboratorySceneData(vertices.ToArray(), batches.ToArray(), props, characters, assetTextures, hasPlayerCharacter);
+        return new LaboratorySceneData(vertices.ToArray(), batches.ToArray(), props, characters, assetTextures, hasPlayerCharacter, roomTextures);
     }
 
     public static LaboratoryMesh CreateMesh()

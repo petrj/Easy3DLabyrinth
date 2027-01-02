@@ -12,7 +12,10 @@ internal enum OverlayControlButton
     Forward = 1,
     Backward = 2,
     Left = 3,
-    Right = 4
+    Right = 4,
+    ZoomOut = 5,
+    ZoomIn = 6,
+    Crouch = 7
 }
 
 internal sealed unsafe class HeaderOverlayRenderer : IDisposable
@@ -26,6 +29,7 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
 
     private readonly record struct GlyphInfo(float U0, float V0, float U1, float V1, float Width, float Height, float Advance);
     private readonly record struct ButtonRect(OverlayControlButton Button, float X, float Y, float Size);
+    private readonly record struct HeaderButtonRect(OverlayControlButton Button, float X, float Y, float Width, float Height);
 
     private readonly GL _gl;
     private readonly uint _program;
@@ -69,16 +73,30 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
 
     public OverlayControlButton HitTest(
         ISilkWindow window,
+        GameSceneMode sceneMode,
         float windowX,
         float windowY,
         bool showOnScreenControls = true)
     {
-        if (!showOnScreenControls)
-            return OverlayControlButton.None;
-
         var width = (float)window.Size.X;
         var height = (float)window.Size.Y;
         if (width <= 0 || height <= 0)
+            return OverlayControlButton.None;
+
+        if (sceneMode == GameSceneMode.Laboratory)
+        {
+            var bannerHeight = GetBannerHeight(isDebugScene: true, scale: 1f);
+            foreach (var rect in GetLaboratoryHeaderButtonRects(width, bannerHeight, scale: 1f))
+            {
+                if (windowX >= rect.X && windowX <= rect.X + rect.Width &&
+                    windowY >= rect.Y && windowY <= rect.Y + rect.Height)
+                {
+                    return rect.Button;
+                }
+            }
+        }
+
+        if (!showOnScreenControls)
             return OverlayControlButton.None;
 
         foreach (var rect in GetButtonRects(width, height, scale: 1f))
@@ -98,7 +116,9 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         GameSceneMode sceneMode,
         LabyrinthGame game,
         OverlayControlButton activeButton = OverlayControlButton.None,
-        bool showOnScreenControls = true)
+        bool showOnScreenControls = true,
+        LaboratorySnapshot? laboratorySnapshot = null,
+        (float Progress, string Status)? loadingState = null)
     {
         var size = window.FramebufferSize;
         if (size.X <= 0 || size.Y <= 0)
@@ -114,7 +134,7 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         var objective = isSpace
             ? LocalizationManager.GetString("EnterpriseInOrbit")
             : isLaboratory
-                ? "Abandoned research lab · W/S move, A/D strafe, arrows turn"
+                ? "W/S move, A/D strafe, arrows turn, C crouch, +/- zoom"
                 : LocalizationManager.GetString(
                     "LevelFormat",
                     game.Level,
@@ -129,17 +149,11 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
 
         var padX = 20f * dpiScale;
         var padTop = 12f * dpiScale;
-        var padBottom = 12f * dpiScale;
         var gap1 = 2f * dpiScale;
         var gap2 = 4f * dpiScale;
 
         var objectiveScale = (14.5f * dpiScale) / _baseFontSize;
-
-        var objectiveLineH = _lineHeight * objectiveScale;
-        var bannerHeight = isDebugScene
-            ? padTop + _lineHeight * (22f * dpiScale / _baseFontSize) + gap1 +
-                _lineHeight * (13.5f * dpiScale / _baseFontSize) + gap2 + objectiveLineH + padBottom
-            : padTop + objectiveLineH + padBottom;
+        var bannerHeight = GetBannerHeight(isDebugScene, dpiScale);
 
         _rectVertices.Clear();
         _textVertices.Clear();
@@ -160,14 +174,43 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
         }
         AddText(objective, SemiboldWeight, padX, cursorY, objectiveScale, objectiveColor);
 
+        if (isLaboratory)
+        {
+            var lab = laboratorySnapshot ?? default;
+            var isMoving = lab.IsMoving;
+            var isZoomed = lab.ZoomTarget > 1e-4f;
+            var canZoomIn = !isMoving && lab.ZoomTarget < 1f - 1e-4f;
+            var canZoomOut = !isMoving && isZoomed;
+
+            foreach (var rect in GetLaboratoryHeaderButtonRects(width, bannerHeight, dpiScale))
+            {
+                var pressed = rect.Button == activeButton;
+                switch (rect.Button)
+                {
+                    case OverlayControlButton.ZoomOut:
+                        AddHeaderActionButton(rect, "-", pressed, active: isZoomed, enabled: canZoomOut, dpiScale);
+                        break;
+                    case OverlayControlButton.ZoomIn:
+                        AddHeaderActionButton(rect, "+", pressed, active: isZoomed, enabled: canZoomIn, dpiScale);
+                        break;
+                    case OverlayControlButton.Crouch:
+                        AddHeaderActionButton(rect, lab.IsCrouching ? "Stand" : "Crouch", pressed, active: lab.IsCrouching, enabled: true, dpiScale);
+                        break;
+                }
+            }
+        }
+
         // Corner touch/click controls (bottom-left: Forward/Backward; bottom-right: Left/Right)
-        if (showOnScreenControls)
+        if (showOnScreenControls && !loadingState.HasValue)
         {
             foreach (var rect in GetButtonRects(width, height, dpiScale))
             {
                 AddTechButton(_rectVertices, rect, rect.Button == activeButton, dpiScale);
             }
         }
+
+        if (loadingState.HasValue)
+            AddLoadingOverlay(width, height, loadingState.Value.Progress, loadingState.Value.Status, dpiScale);
 
         var depthWasEnabled = _gl.IsEnabled(EnableCap.DepthTest);
         var blendWasEnabled = _gl.IsEnabled(EnableCap.Blend);
@@ -237,6 +280,167 @@ internal sealed unsafe class HeaderOverlayRenderer : IDisposable
             }
 
             penX += glyph.Advance * scale;
+        }
+    }
+
+    private float GetBannerHeight(bool isDebugScene, float scale)
+    {
+        var padTop = 12f * scale;
+        var padBottom = 12f * scale;
+        var gap1 = 2f * scale;
+        var gap2 = 4f * scale;
+        var objectiveLineH = _lineHeight * ((14.5f * scale) / _baseFontSize);
+        return isDebugScene
+            ? padTop + _lineHeight * (22f * scale / _baseFontSize) + gap1 +
+                _lineHeight * (13.5f * scale / _baseFontSize) + gap2 + objectiveLineH + padBottom
+            : padTop + objectiveLineH + padBottom;
+    }
+
+    private float MeasureTextWidth(string text, int weight, float scale)
+    {
+        var width = 0f;
+        foreach (var ch in text)
+        {
+            if (_glyphs.TryGetValue((weight, ch), out var glyph) ||
+                _glyphs.TryGetValue((weight, '?'), out glyph))
+            {
+                width += glyph.Advance * scale;
+            }
+        }
+        return width;
+    }
+
+    private void AddLoadingOverlay(float width, float height, float progress, string status, float scale)
+    {
+        var clamped = Math.Clamp(progress, 0f, 1f);
+        var percentText = $"{(int)MathF.Round(clamped * 100f)}%";
+
+        // Dim backdrop
+        AddRect(_rectVertices, 0f, 0f, width, height, new Vector4(6f / 255f, 10f / 255f, 18f / 255f, 0.86f));
+
+        var cardW = MathF.Min(width - 40f * scale, 360f * scale);
+        var cardH = 148f * scale;
+        var cardX = (width - cardW) * 0.5f;
+        var cardY = (height - cardH) * 0.5f;
+
+        AddOctagonRect(_rectVertices, cardX, cardY, cardW, cardH, new Vector4(34f / 255f, 211f / 255f, 238f / 255f, 0.85f), 12f * scale);
+        var border = 2f * scale;
+        AddOctagonRect(_rectVertices, cardX + border, cardY + border, cardW - border * 2f, cardH - border * 2f, new Vector4(16f / 255f, 24f / 255f, 39f / 255f, 0.96f), 10f * scale);
+
+        var title = "Loading Laboratory...";
+        var titleScale = (19f * scale) / _baseFontSize;
+        var titleW = MeasureTextWidth(title, SemiboldWeight, titleScale);
+        AddText(title, SemiboldWeight, cardX + (cardW - titleW) * 0.5f, cardY + 20f * scale, titleScale, new Vector4(248f / 255f, 250f / 255f, 252f / 255f, 1f));
+
+        var statusScale = (13f * scale) / _baseFontSize;
+        var statusW = MeasureTextWidth(status, RegularWeight, statusScale);
+        AddText(status, RegularWeight, cardX + (cardW - statusW) * 0.5f, cardY + 54f * scale, statusScale, new Vector4(148f / 255f, 163f / 255f, 184f / 255f, 1f));
+
+        var barPadX = 28f * scale;
+        var barW = cardW - barPadX * 2f;
+        var barH = 12f * scale;
+        var barX = cardX + barPadX;
+        var barY = cardY + 86f * scale;
+        AddRect(_rectVertices, barX, barY, barW, barH, new Vector4(30f / 255f, 41f / 255f, 59f / 255f, 1f));
+        if (clamped > 0.001f)
+            AddRect(_rectVertices, barX, barY, barW * clamped, barH, new Vector4(34f / 255f, 211f / 255f, 238f / 255f, 1f));
+
+        var pctScale = (14f * scale) / _baseFontSize;
+        var pctW = MeasureTextWidth(percentText, SemiboldWeight, pctScale);
+        AddText(percentText, SemiboldWeight, cardX + (cardW - pctW) * 0.5f, cardY + 108f * scale, pctScale, new Vector4(103f / 255f, 232f / 255f, 249f / 255f, 1f));
+    }
+
+    private static HeaderButtonRect[] GetLaboratoryHeaderButtonRects(float width, float bannerHeight, float scale)
+    {
+        var buttonHeight = 34f * scale;
+        var zoomWidth = 36f * scale;
+        var crouchWidth = 78f * scale;
+        var gap = 8f * scale;
+        var marginRight = 20f * scale;
+        var y = (bannerHeight - buttonHeight) * 0.5f;
+
+        var crouchX = width - marginRight - crouchWidth;
+        var zoomInX = crouchX - gap - zoomWidth;
+        var zoomOutX = zoomInX - gap - zoomWidth;
+
+        return
+        [
+            new HeaderButtonRect(OverlayControlButton.ZoomOut, zoomOutX, y, zoomWidth, buttonHeight),
+            new HeaderButtonRect(OverlayControlButton.ZoomIn, zoomInX, y, zoomWidth, buttonHeight),
+            new HeaderButtonRect(OverlayControlButton.Crouch, crouchX, y, crouchWidth, buttonHeight)
+        ];
+    }
+
+    private void AddHeaderActionButton(
+        HeaderButtonRect rect,
+        string label,
+        bool pressed,
+        bool active,
+        bool enabled,
+        float scale)
+    {
+        var alphaScale = enabled ? 1f : 0.42f;
+        var borderColor = pressed
+            ? new Vector4(94f / 255f, 234f / 255f, 212f / 255f, 0.96f * alphaScale)
+            : active
+                ? new Vector4(94f / 255f, 234f / 255f, 212f / 255f, 0.92f * alphaScale)
+                : new Vector4(148f / 255f, 163f / 255f, 184f / 255f, 0.72f * alphaScale);
+        var fillColor = pressed
+            ? new Vector4(8f / 255f, 95f / 255f, 120f / 255f, 0.94f * alphaScale)
+            : active
+                ? new Vector4(14f / 255f, 116f / 255f, 144f / 255f, 0.88f * alphaScale)
+                : new Vector4(51f / 255f, 65f / 255f, 85f / 255f, 0.84f * alphaScale);
+        var textColor = new Vector4(1f, 1f, 1f, enabled ? 1f : 0.55f);
+
+        AddOctagonRect(_rectVertices, rect.X, rect.Y, rect.Width, rect.Height, borderColor, scale * 6f);
+        var inset = 1.5f * scale;
+        AddOctagonRect(
+            _rectVertices,
+            rect.X + inset,
+            rect.Y + inset,
+            rect.Width - inset * 2f,
+            rect.Height - inset * 2f,
+            fillColor,
+            scale * 5f);
+
+        var fontSize = label.Length == 1 ? 18f : 13.5f;
+        var textScale = (fontSize * scale) / _baseFontSize;
+        var textWidth = MeasureTextWidth(label, SemiboldWeight, textScale);
+        var textHeight = _lineHeight * textScale;
+        var textX = rect.X + (rect.Width - textWidth) * 0.5f;
+        var textY = rect.Y + (rect.Height - textHeight) * 0.5f;
+        AddText(label, SemiboldWeight, textX, textY, textScale, textColor);
+    }
+
+    private static void AddOctagonRect(
+        List<float> vertices,
+        float x,
+        float y,
+        float width,
+        float height,
+        Vector4 color,
+        float cornerCut)
+    {
+        var cut = MathF.Min(cornerCut, MathF.Min(width, height) * 0.3f);
+        Span<Vector2> points =
+        [
+            new Vector2(x + cut, y),
+            new Vector2(x + width - cut, y),
+            new Vector2(x + width, y + cut),
+            new Vector2(x + width, y + height - cut),
+            new Vector2(x + width - cut, y + height),
+            new Vector2(x + cut, y + height),
+            new Vector2(x, y + height - cut),
+            new Vector2(x, y + cut)
+        ];
+        var center = new Vector2(x + width * 0.5f, y + height * 0.5f);
+
+        for (var index = 0; index < points.Length; index++)
+        {
+            var next = (index + 1) % points.Length;
+            AddVertex(vertices, center.X, center.Y, 0f, 0f, color);
+            AddVertex(vertices, points[index].X, points[index].Y, 0f, 0f, color);
+            AddVertex(vertices, points[next].X, points[next].Y, 0f, 0f, color);
         }
     }
 

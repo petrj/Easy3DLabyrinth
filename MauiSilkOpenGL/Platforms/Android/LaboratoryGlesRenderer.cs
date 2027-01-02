@@ -13,24 +13,33 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private const int CullFaceCapability = 0x0B44;
 
     private readonly LaboratoryModel _laboratory;
+    private readonly Action<float, string>? _onLoadingProgress;
+    private readonly Action? _onSceneReady;
+    private readonly object _sceneLock = new();
     private readonly float[] _projection = new float[16];
+    private float _viewportAspect = 1f;
     private readonly float[] _view = new float[16];
     private readonly float[] _viewProjection = new float[16];
     private readonly float[] _modelMatrixFloats = new float[16];
     private readonly float[] _boneMatrixFloats = new float[LaboratoryCharacterModel.MaxSkinBones * 16];
     private readonly float[] _identityBoneFloats = CreateIdentityMatrixFloats();
 
+    private LaboratorySceneData? _sceneData;
+    private bool _sceneUploaded;
+    private bool _readyNotified;
+    private bool _hidePlayerCharacter;
     private FloatBuffer? _roomVertices;
-    private readonly LaboratoryMeshBatch[] _roomBatches;
-    private readonly LaboratoryPropInstance[] _props;
-    private readonly LaboratoryCharacterInstance[] _characters;
-    private readonly LaboratoryCharacterTexture[] _assetTextures;
-    private readonly bool _thirdPersonCamera;
+    private LaboratoryMeshBatch[] _roomBatches = [];
+    private LaboratoryPropInstance[] _props = [];
+    private LaboratoryCharacterInstance[] _characters = [];
+    private LaboratoryCharacterTexture[] _assetTextures = [];
+    private LaboratoryCharacterTexture[]? _roomTextures;
+    private bool _thirdPersonCamera;
     private readonly LaboratoryCharacterAnimator _animator = new();
     private readonly Stopwatch _animationClock = Stopwatch.StartNew();
-    private readonly Matrix4x4[][] _frameCharacterBones;
-    private readonly Matrix4x4[] _frameCharacterWorlds;
-    private readonly Matrix4x4?[] _frameWeaponWorlds;
+    private Matrix4x4[][] _frameCharacterBones = [];
+    private Matrix4x4[] _frameCharacterWorlds = [];
+    private Matrix4x4?[] _frameWeaponWorlds = [];
 
     private readonly Dictionary<string, int> _textures = new(StringComparer.Ordinal);
     private readonly Dictionary<LaboratorySkinnedModel, GpuSkinnedModel> _gpuModels = new(ReferenceEqualityComparer.Instance);
@@ -60,26 +69,23 @@ internal sealed class LaboratoryGlesRenderer : Java.Lang.Object, GLSurfaceView.I
     private int _skinUseTextureLocation;
     private int _skinAlphaModeLocation;
 
-    public LaboratoryGlesRenderer(LaboratoryModel laboratory)
+    public LaboratoryGlesRenderer(
+        LaboratoryModel laboratory,
+        Action<float, string>? onLoadingProgress = null,
+        Action? onSceneReady = null)
     {
         _laboratory = laboratory;
-        var scene = LaboratoryScene.CreateScene();
-        _roomBatches = scene.RoomBatches;
-        _props = scene.Props;
-        _characters = scene.Characters;
-        _assetTextures = scene.AssetTextures;
-        _thirdPersonCamera = scene.HasPlayerCharacter;
-        _frameCharacterBones = new Matrix4x4[_characters.Length][];
-        for (var i = 0; i < _characters.Length; i++)
-            _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
-        _frameCharacterWorlds = new Matrix4x4[_characters.Length];
-        _frameWeaponWorlds = new Matrix4x4?[_characters.Length];
+        _onLoadingProgress = onLoadingProgress;
+        _onSceneReady = onSceneReady;
+    }
 
-        var buffer = ByteBuffer.AllocateDirect(scene.RoomVertices.Length * sizeof(float));
-        buffer.Order(ByteOrder.NativeOrder()!);
-        _roomVertices = buffer.AsFloatBuffer();
-        _roomVertices.Put(scene.RoomVertices);
-        _roomVertices.Position(0);
+    public void SetScene(LaboratorySceneData scene)
+    {
+        lock (_sceneLock)
+        {
+            _sceneData = scene;
+            _sceneUploaded = false;
+        }
     }
 
     public void OnSurfaceCreated(KhronosGL10? gl, KhronosEglConfig? config)
@@ -154,6 +160,44 @@ void main() {
         _skinAlphaModeLocation = GLES20.GlGetUniformLocation(_skinProgram, "uAlphaMode");
 
         _gpuModels.Clear();
+        _textures.Clear();
+        lock (_sceneLock)
+            _sceneUploaded = false;
+    }
+
+    private bool EnsureSceneUploaded()
+    {
+        if (_sceneUploaded)
+            return true;
+
+        LaboratorySceneData? scene;
+        lock (_sceneLock)
+            scene = _sceneData;
+
+        if (scene == null)
+            return false;
+
+        _onLoadingProgress?.Invoke(0.91f, "Uploading meshes to GPU...");
+        _roomBatches = scene.RoomBatches;
+        _props = scene.Props;
+        _characters = scene.Characters;
+        _assetTextures = scene.AssetTextures;
+        _roomTextures = scene.RoomTextures;
+        _thirdPersonCamera = scene.HasPlayerCharacter;
+
+        _frameCharacterBones = new Matrix4x4[_characters.Length][];
+        for (var i = 0; i < _characters.Length; i++)
+            _frameCharacterBones[i] = new Matrix4x4[LaboratoryCharacterModel.MaxSkinBones];
+        _frameCharacterWorlds = new Matrix4x4[_characters.Length];
+        _frameWeaponWorlds = new Matrix4x4?[_characters.Length];
+
+        var buffer = ByteBuffer.AllocateDirect(scene.RoomVertices.Length * sizeof(float));
+        buffer.Order(ByteOrder.NativeOrder()!);
+        _roomVertices = buffer.AsFloatBuffer();
+        _roomVertices.Put(scene.RoomVertices);
+        _roomVertices.Position(0);
+
+        _gpuModels.Clear();
         foreach (var prop in _props)
             UploadSkinnedModel(prop.Model);
         foreach (var character in _characters)
@@ -163,20 +207,36 @@ void main() {
                 UploadSkinnedModel(character.WeaponModel);
         }
 
+        _onLoadingProgress?.Invoke(0.96f, "Uploading textures to GPU...");
         LoadTextures();
+        _sceneUploaded = true;
+        _onLoadingProgress?.Invoke(1.0f, "Ready");
+        if (!_readyNotified)
+        {
+            _readyNotified = true;
+            _onSceneReady?.Invoke();
+        }
+        return true;
     }
 
     public void OnSurfaceChanged(KhronosGL10? gl, int width, int height)
     {
         GLES20.GlViewport(0, 0, width, height);
-        global::Android.Opengl.Matrix.PerspectiveM(_projection, 0, 45f, (float)width / Math.Max(height, 1), 0.1f, 100f);
+        _viewportAspect = (float)width / Math.Max(height, 1);
+        global::Android.Opengl.Matrix.PerspectiveM(_projection, 0, 45f, _viewportAspect, 0.1f, 100f);
     }
 
     public void OnDrawFrame(KhronosGL10? gl)
     {
         GLES20.GlDisable(CullFaceCapability);
         GLES20.GlClear(GLES20.GlColorBufferBit | GLES20.GlDepthBufferBit);
+        if (!EnsureSceneUploaded())
+            return;
+
         var snapshot = _laboratory.CreateSnapshot();
+        _hidePlayerCharacter = LaboratoryScene.ShouldHidePlayerCharacter(snapshot);
+        var fovDegrees = LaboratoryScene.ComputeFieldOfViewDegrees(snapshot);
+        global::Android.Opengl.Matrix.PerspectiveM(_projection, 0, fovDegrees, _viewportAspect, 0.1f, 100f);
         LaboratoryScene.ComputeCamera(snapshot, _thirdPersonCamera, out var camera, out var target);
         global::Android.Opengl.Matrix.SetLookAtM(_view, 0,
             camera.X, camera.Y, camera.Z,
@@ -289,6 +349,8 @@ void main() {
         for (var i = 0; i < _characters.Length; i++)
         {
             var character = _characters[i];
+            if (_hidePlayerCharacter && character.Role == LaboratoryCharacterRole.Player)
+                continue;
             var charModel = _gpuModels[character.CharacterModel];
             if (!transparent || charModel.HasTransparentBatches)
             {
@@ -422,22 +484,18 @@ void main() {
     private void LoadTextures()
     {
         _textures.Clear();
-        foreach (var name in new[] { "floor", "wall", "ceiling" })
+        if (_roomTextures is { Length: > 0 })
         {
-            var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
-            var pixelBuffer = ByteBuffer.AllocateDirect(pixels.Length);
-            pixelBuffer.Put(pixels);
-            pixelBuffer.Position(0);
-            var ids = new int[1];
-            GLES20.GlGenTextures(1, ids, 0);
-            GLES20.GlBindTexture(GLES20.GlTexture2d, ids[0]);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinearMipmapLinear);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlRepeat);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, name == "wall" ? GLES20.GlClampToEdge : GLES20.GlRepeat);
-            GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, width, height, 0, GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
-            GLES20.GlGenerateMipmap(GLES20.GlTexture2d);
-            _textures.Add(name, ids[0]);
+            foreach (var roomTexture in _roomTextures)
+                UploadRoomTexture(roomTexture.Name, roomTexture.Pixels, roomTexture.Width, roomTexture.Height);
+        }
+        else
+        {
+            foreach (var name in new[] { "floor", "wall", "ceiling" })
+            {
+                var pixels = LaboratoryScene.CreateTexture(name, 512, out var width, out var height);
+                UploadRoomTexture(name, pixels, width, height);
+            }
         }
         foreach (var assetTexture in _assetTextures)
         {
@@ -456,6 +514,23 @@ void main() {
             _textures.Add(assetTexture.Name, ids[0]);
         }
         GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
+    }
+
+    private void UploadRoomTexture(string name, byte[] pixels, int width, int height)
+    {
+        var pixelBuffer = ByteBuffer.AllocateDirect(pixels.Length);
+        pixelBuffer.Put(pixels);
+        pixelBuffer.Position(0);
+        var ids = new int[1];
+        GLES20.GlGenTextures(1, ids, 0);
+        GLES20.GlBindTexture(GLES20.GlTexture2d, ids[0]);
+        GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinearMipmapLinear);
+        GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
+        GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlRepeat);
+        GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, name == "wall" ? GLES20.GlClampToEdge : GLES20.GlRepeat);
+        GLES20.GlTexImage2D(GLES20.GlTexture2d, 0, GLES20.GlRgba, width, height, 0, GLES20.GlRgba, GLES20.GlUnsignedByte, pixelBuffer);
+        GLES20.GlGenerateMipmap(GLES20.GlTexture2d);
+        _textures.Add(name, ids[0]);
     }
 
     private const string FragmentShaderSource = @"
