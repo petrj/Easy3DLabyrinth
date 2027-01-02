@@ -109,6 +109,7 @@ public partial class MainPage : ContentPage
             : GraphicsQualitySettings.DefaultQuality;
         var selected = GraphicsQualitySettings.Options.ToList().FindIndex(option => option.Quality == quality);
         GraphicsQualityPicker.SelectedIndex = Math.Max(selected, 0);
+        UpdateGraphicsQualityDescription(quality);
     }
 
     private void OnGraphicsQualityChanged(object? sender, EventArgs e)
@@ -119,6 +120,12 @@ public partial class MainPage : ContentPage
             return;
 
         Preferences.Set(GraphicsQualitySettings.PreferenceKey, (int)option.Quality);
+        UpdateGraphicsQualityDescription(option.Quality);
+    }
+
+    private void UpdateGraphicsQualityDescription(GraphicsQuality quality)
+    {
+        GraphicsQualityDescriptionLabel.Text = GraphicsQualitySettings.GetOption(quality).Description;
     }
 
     private GraphicsQuality GetSelectedGraphicsQuality() =>

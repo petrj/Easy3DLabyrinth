@@ -5,6 +5,13 @@ using StbImageSharp;
 
 namespace MauiSilkOpenGL;
 
+internal enum LaboratorySurfaceKind
+{
+    Default = 0,
+    Skin = 1,
+    Eye = 2
+}
+
 internal sealed record LaboratoryCharacterPrimitive(
     string? Texture,
     bool Transparent,
@@ -15,7 +22,13 @@ internal sealed record LaboratoryCharacterPrimitive(
     Vector2[] TextureCoordinates,
     uint[] Indices,
     string? NormalTexture = null,
-    float RoughnessFactor = 0.72f);
+    float RoughnessFactor = 0.72f,
+    float NormalScale = 1.0f,
+    string? MetallicRoughnessTexture = null,
+    float MetallicFactor = 0.0f,
+    string? OcclusionTexture = null,
+    float OcclusionStrength = 1.0f,
+    LaboratorySurfaceKind SurfaceKind = LaboratorySurfaceKind.Default);
 
 internal sealed record LaboratoryCharacterTexture(
     string Name,
@@ -46,7 +59,13 @@ internal readonly record struct LaboratorySkinnedBatch(
     int FirstIndex,
     int IndexCount,
     string? NormalTexture = null,
-    float RoughnessFactor = 0.72f);
+    float RoughnessFactor = 0.72f,
+    float NormalScale = 1.0f,
+    string? MetallicRoughnessTexture = null,
+    float MetallicFactor = 0.0f,
+    string? OcclusionTexture = null,
+    float OcclusionStrength = 1.0f,
+    LaboratorySurfaceKind SurfaceKind = LaboratorySurfaceKind.Default);
 
 internal sealed record LaboratorySkinnedChunk(
     float[] Vertices,
@@ -271,8 +290,8 @@ internal static class LaboratoryCharacterModel
             var binary = data.AsMemory(binaryOffset, binaryLength);
             var views = root.GetProperty("bufferViews").EnumerateArray().ToArray();
             var accessors = root.GetProperty("accessors").EnumerateArray().ToArray();
-            var materials = ReadMaterials(root, texturePrefix, q.UseNormalMaps);
-            var textures = ReadTextures(root, views, binary, texturePrefix, q.MaxCharacterTextureSize, q.UseAreaDownsample, q.UseNormalMaps);
+            var materials = ReadMaterials(root, texturePrefix, q.UseNormalMaps, q.UsePbrMaps);
+            var textures = ReadTextures(root, views, binary, texturePrefix, q.MaxCharacterTextureSize, q.UseAreaDownsample, q.UseNormalMaps, q.UsePbrMaps);
             var transparentTextures = textures
                 .Where(t => t.HasTransparency)
                 .Select(t => t.Name)
@@ -367,6 +386,8 @@ internal static class LaboratoryCharacterModel
                     }
 
                     var effectiveTransparent = IsEffectivelyTransparent(material, transparentTextures);
+                    var nodeName = node.TryGetProperty("name", out var nodeNameEl) ? nodeNameEl.GetString() ?? string.Empty : string.Empty;
+                    var surfaceKind = ClassifySurfaceKind(isCharacter: true, nodeIndex, nodeName, material, effectiveTransparent);
                     rawPrimitives.Add(new SkinnedPrimitiveRaw(
                         material.Texture,
                         effectiveTransparent,
@@ -380,7 +401,13 @@ internal static class LaboratoryCharacterModel
                         remappedWeights,
                         indices,
                         material.NormalTexture,
-                        material.RoughnessFactor));
+                        material.RoughnessFactor,
+                        material.NormalScale,
+                        material.MetallicRoughnessTexture,
+                        material.MetallicFactor,
+                        material.OcclusionTexture,
+                        material.OcclusionStrength,
+                        surfaceKind));
                 }
             }
 
@@ -451,8 +478,8 @@ internal static class LaboratoryCharacterModel
             var binary = data.AsMemory(binaryOffset, binaryLength);
             var views = root.GetProperty("bufferViews").EnumerateArray().ToArray();
             var accessors = root.GetProperty("accessors").EnumerateArray().ToArray();
-            var materials = ReadMaterials(root, texturePrefix, q.UseNormalMaps);
-            var textures = ReadTextures(root, views, binary, texturePrefix, maxTex, q.UseAreaDownsample, q.UseNormalMaps);
+            var materials = ReadMaterials(root, texturePrefix, q.UseNormalMaps, q.UsePbrMaps);
+            var textures = ReadTextures(root, views, binary, texturePrefix, maxTex, q.UseAreaDownsample, q.UseNormalMaps, q.UsePbrMaps);
             var transparentTextures = textures
                 .Where(t => t.HasTransparency)
                 .Select(t => t.Name)
@@ -519,9 +546,13 @@ internal static class LaboratoryCharacterModel
                         maxBounds = Vector3.Max(maxBounds, position);
                     }
                     var effectiveTransparent = IsEffectivelyTransparent(material, transparentTextures);
+                    var nodeName = node.TryGetProperty("name", out var nodeNameEl) ? nodeNameEl.GetString() ?? string.Empty : string.Empty;
+                    var surfaceKind = ClassifySurfaceKind(normalizeCharacterHeight, nodeIndex, nodeName, material, effectiveTransparent);
                     primitives.Add(new LaboratoryCharacterPrimitive(material.Texture, effectiveTransparent,
                         material.ColorFactor, material.EmissiveFactor, positions, normals, texCoords, indices,
-                        material.NormalTexture, material.RoughnessFactor));
+                        material.NormalTexture, material.RoughnessFactor, material.NormalScale,
+                        material.MetallicRoughnessTexture, material.MetallicFactor,
+                        material.OcclusionTexture, material.OcclusionStrength, surfaceKind));
                 }
             }
 
@@ -617,7 +648,7 @@ internal static class LaboratoryCharacterModel
         return (document, binaryOffset, binaryLength);
     }
 
-    private static Material[] ReadMaterials(JsonElement root, string texturePrefix, bool loadNormalMaps)
+    private static Material[] ReadMaterials(JsonElement root, string texturePrefix, bool loadNormalMaps, bool loadPbrMaps)
     {
         if (!root.TryGetProperty("materials", out var materialsElement))
             return [Material.Default];
@@ -625,16 +656,36 @@ internal static class LaboratoryCharacterModel
         var textures = root.TryGetProperty("textures", out var texturesElement) ? texturesElement.EnumerateArray().ToArray() : [];
         return materialsElement.EnumerateArray().Select(material =>
         {
+            var materialName = material.TryGetProperty("name", out var nameElement) ? nameElement.GetString() ?? string.Empty : string.Empty;
             var factor = Vector4.One;
             string? textureName = null;
             string? normalTextureName = null;
+            var normalScale = 1.0f;
+            string? metallicRoughnessTextureName = null;
             var roughness = 0.72f;
+            var metallic = 0.0f;
+            string? occlusionTextureName = null;
+            var occlusionStrength = 1.0f;
             if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
             {
                 if (pbr.TryGetProperty("baseColorFactor", out var factorElement))
                     factor = ReadVector4(factorElement);
+                var hasMrTex = pbr.TryGetProperty("metallicRoughnessTexture", out var mrElement);
+                if (hasMrTex)
+                {
+                    roughness = 1.0f;
+                    metallic = 1.0f;
+                    if (loadPbrMaps)
+                    {
+                        var textureIndex = mrElement.GetProperty("index").GetInt32();
+                        var imageIndex = textures[textureIndex].GetProperty("source").GetInt32();
+                        metallicRoughnessTextureName = $"{texturePrefix}:{imageIndex}";
+                    }
+                }
                 if (pbr.TryGetProperty("roughnessFactor", out var roughnessElement))
-                    roughness = Math.Clamp(roughnessElement.GetSingle(), 0.08f, 1.0f);
+                    roughness = Math.Clamp(roughnessElement.GetSingle(), 0.04f, 1.0f);
+                if (pbr.TryGetProperty("metallicFactor", out var metallicElement))
+                    metallic = Math.Clamp(metallicElement.GetSingle(), 0.0f, 1.0f);
                 if (pbr.TryGetProperty("baseColorTexture", out var textureElement))
                 {
                     var textureIndex = textureElement.GetProperty("index").GetInt32();
@@ -647,13 +698,78 @@ internal static class LaboratoryCharacterModel
                 var textureIndex = normalElement.GetProperty("index").GetInt32();
                 var imageIndex = textures[textureIndex].GetProperty("source").GetInt32();
                 normalTextureName = $"{texturePrefix}:{imageIndex}";
+                if (normalElement.TryGetProperty("scale", out var scaleElement))
+                    normalScale = Math.Clamp(scaleElement.GetSingle(), 0.0f, 2.0f);
+            }
+            if (loadPbrMaps && material.TryGetProperty("occlusionTexture", out var occElement))
+            {
+                var textureIndex = occElement.GetProperty("index").GetInt32();
+                var imageIndex = textures[textureIndex].GetProperty("source").GetInt32();
+                occlusionTextureName = $"{texturePrefix}:{imageIndex}";
+                if (occElement.TryGetProperty("strength", out var strengthElement))
+                    occlusionStrength = Math.Clamp(strengthElement.GetSingle(), 0.0f, 1.0f);
             }
             var emissive = material.TryGetProperty("emissiveFactor", out var emissiveElement)
                 ? ReadVector3(emissiveElement)
                 : Vector3.Zero;
             var transparent = material.TryGetProperty("alphaMode", out var alphaMode) && alphaMode.GetString() == "BLEND";
-            return new Material(textureName, normalTextureName, factor, roughness, emissive, transparent);
+            return new Material(
+                materialName,
+                textureName,
+                normalTextureName,
+                normalScale,
+                metallicRoughnessTextureName,
+                metallic,
+                occlusionTextureName,
+                occlusionStrength,
+                factor,
+                roughness,
+                emissive,
+                transparent);
         }).ToArray();
+    }
+
+    private static LaboratorySurfaceKind ClassifySurfaceKind(
+        bool isCharacter,
+        int nodeIndex,
+        string nodeName,
+        Material material,
+        bool transparent)
+    {
+        if (!isCharacter)
+            return LaboratorySurfaceKind.Default;
+
+        var label = $"{nodeName} {material.Name}";
+        if (label.Contains("eyelash", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("eyebrow", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("lash", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("brow", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("hair", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("teeth", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("tongue", StringComparison.OrdinalIgnoreCase))
+            return LaboratorySurfaceKind.Default;
+
+        if (label.Contains("eye", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("cornea", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("iris", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("sclera", StringComparison.OrdinalIgnoreCase))
+            return LaboratorySurfaceKind.Eye;
+
+        if (label.Contains("skin", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("body", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("head", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("face", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("hand", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("foot", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("feet", StringComparison.OrdinalIgnoreCase) ||
+            label.Contains("limb", StringComparison.OrdinalIgnoreCase))
+            return LaboratorySurfaceKind.Skin;
+
+        // MakeHuman / HumanGen Web exports leave the primary opaque body mesh unnamed at node index 0.
+        if (nodeIndex == 0 && !transparent && material.MetallicFactor < 0.1f && material.RoughnessFactor is >= 0.35f and <= 0.75f)
+            return LaboratorySurfaceKind.Skin;
+
+        return LaboratorySurfaceKind.Default;
     }
 
     private static LaboratoryCharacterTexture[] ReadTextures(
@@ -663,7 +779,8 @@ internal static class LaboratoryCharacterModel
         string texturePrefix,
         int maxTextureSize,
         bool useAreaDownsample,
-        bool loadNormalMaps)
+        bool loadNormalMaps,
+        bool loadPbrMaps)
     {
         if (!root.TryGetProperty("images", out var imagesElement))
             return [];
@@ -671,15 +788,27 @@ internal static class LaboratoryCharacterModel
         var texturesArray = root.TryGetProperty("textures", out var texturesElement) ? texturesElement.EnumerateArray().ToArray() : [];
         foreach (var material in root.TryGetProperty("materials", out var materials) ? materials.EnumerateArray() : [])
         {
-            if (material.TryGetProperty("pbrMetallicRoughness", out var pbr) &&
-                pbr.TryGetProperty("baseColorTexture", out var baseColorTexture))
+            if (material.TryGetProperty("pbrMetallicRoughness", out var pbr))
             {
-                var textureIndex = baseColorTexture.GetProperty("index").GetInt32();
-                usedImages.Add(texturesArray[textureIndex].GetProperty("source").GetInt32());
+                if (pbr.TryGetProperty("baseColorTexture", out var baseColorTexture))
+                {
+                    var textureIndex = baseColorTexture.GetProperty("index").GetInt32();
+                    usedImages.Add(texturesArray[textureIndex].GetProperty("source").GetInt32());
+                }
+                if (loadPbrMaps && pbr.TryGetProperty("metallicRoughnessTexture", out var mrTexture))
+                {
+                    var textureIndex = mrTexture.GetProperty("index").GetInt32();
+                    usedImages.Add(texturesArray[textureIndex].GetProperty("source").GetInt32());
+                }
             }
             if (loadNormalMaps && material.TryGetProperty("normalTexture", out var normalTexture))
             {
                 var textureIndex = normalTexture.GetProperty("index").GetInt32();
+                usedImages.Add(texturesArray[textureIndex].GetProperty("source").GetInt32());
+            }
+            if (loadPbrMaps && material.TryGetProperty("occlusionTexture", out var occTexture))
+            {
+                var textureIndex = occTexture.GetProperty("index").GetInt32();
                 usedImages.Add(texturesArray[textureIndex].GetProperty("source").GetInt32());
             }
         }
@@ -1401,7 +1530,13 @@ internal static class LaboratoryCharacterModel
                     firstIndex,
                     primitive.Indices.Length,
                     primitive.NormalTexture,
-                    primitive.RoughnessFactor));
+                    primitive.RoughnessFactor,
+                    primitive.NormalScale,
+                    primitive.MetallicRoughnessTexture,
+                    primitive.MetallicFactor,
+                    primitive.OcclusionTexture,
+                    primitive.OcclusionStrength,
+                    primitive.SurfaceKind));
             }
             else
             {
@@ -1418,7 +1553,9 @@ internal static class LaboratoryCharacterModel
                                 primitive.Texture, primitive.Transparent,
                                 primitive.ColorFactor, primitive.AlphaFactor, primitive.EmissiveFactor,
                                 firstIndex, indices.Count - firstIndex,
-                                primitive.NormalTexture, primitive.RoughnessFactor));
+                                primitive.NormalTexture, primitive.RoughnessFactor, primitive.NormalScale,
+                                primitive.MetallicRoughnessTexture, primitive.MetallicFactor,
+                                primitive.OcclusionTexture, primitive.OcclusionStrength, primitive.SurfaceKind));
                         }
                         FlushChunk();
                         firstIndex = 0;
@@ -1436,7 +1573,9 @@ internal static class LaboratoryCharacterModel
                         primitive.Texture, primitive.Transparent,
                         primitive.ColorFactor, primitive.AlphaFactor, primitive.EmissiveFactor,
                         firstIndex, indices.Count - firstIndex,
-                        primitive.NormalTexture, primitive.RoughnessFactor));
+                        primitive.NormalTexture, primitive.RoughnessFactor, primitive.NormalScale,
+                        primitive.MetallicRoughnessTexture, primitive.MetallicFactor,
+                        primitive.OcclusionTexture, primitive.OcclusionStrength, primitive.SurfaceKind));
                 }
             }
         }
@@ -1469,7 +1608,13 @@ internal static class LaboratoryCharacterModel
                 weights,
                 primitive.Indices,
                 primitive.NormalTexture,
-                primitive.RoughnessFactor));
+                primitive.RoughnessFactor,
+                primitive.NormalScale,
+                primitive.MetallicRoughnessTexture,
+                primitive.MetallicFactor,
+                primitive.OcclusionTexture,
+                primitive.OcclusionStrength,
+                primitive.SurfaceKind));
         }
         return BuildSkinnedChunks(raw);
     }
@@ -1783,14 +1928,21 @@ internal static class LaboratoryCharacterModel
     }
 
     private sealed record Material(
+        string Name,
         string? Texture,
         string? NormalTexture,
+        float NormalScale,
+        string? MetallicRoughnessTexture,
+        float MetallicFactor,
+        string? OcclusionTexture,
+        float OcclusionStrength,
         Vector4 ColorFactor,
         float RoughnessFactor,
         Vector3 EmissiveFactor,
         bool Transparent)
     {
-        public static Material Default { get; } = new(null, null, Vector4.One, 0.72f, Vector3.Zero, false);
+        public static Material Default { get; } = new(
+            string.Empty, null, null, 1.0f, null, 0.0f, null, 1.0f, Vector4.One, 0.72f, Vector3.Zero, false);
     }
 
     private sealed record Skin(Matrix4x4[] Matrices);
@@ -1809,5 +1961,11 @@ internal static class LaboratoryCharacterModel
         Vector4[] Weights,
         uint[] Indices,
         string? NormalTexture = null,
-        float RoughnessFactor = 0.72f);
+        float RoughnessFactor = 0.72f,
+        float NormalScale = 1.0f,
+        string? MetallicRoughnessTexture = null,
+        float MetallicFactor = 0.0f,
+        string? OcclusionTexture = null,
+        float OcclusionStrength = 1.0f,
+        LaboratorySurfaceKind SurfaceKind = LaboratorySurfaceKind.Default);
 }

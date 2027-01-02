@@ -7,9 +7,13 @@ namespace MauiSilkOpenGL.OpenGL;
 
 internal sealed unsafe class LaboratoryGlRenderer : IDisposable
 {
+    private const TextureParameterName TextureMaxAnisotropy = (TextureParameterName)0x84FE;
+    private const GetPName MaxTextureMaxAnisotropy = (GetPName)0x84FF;
+
     private readonly GL _gl;
     private readonly LaboratoryModel _laboratory;
     private readonly GraphicsQualitySettings _quality;
+    private readonly float _anisotropy;
     private readonly uint _roomVao;
     private readonly uint _roomVbo;
     private readonly uint _roomProgram;
@@ -28,12 +32,20 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
     private readonly int _skinAlphaFactorLocation;
     private readonly int _skinEmissiveFactorLocation;
     private readonly int _skinRoughnessLocation;
+    private readonly int _skinMetallicLocation;
+    private readonly int _skinNormalScaleLocation;
+    private readonly int _skinOcclusionStrengthLocation;
+    private readonly int _skinSurfaceKindLocation;
     private readonly int _skinCameraPosLocation;
     private readonly int _skinShaderQualityLocation;
     private readonly int _skinTextureLocation;
     private readonly int _skinNormalTextureLocation;
+    private readonly int _skinMetallicRoughnessTextureLocation;
+    private readonly int _skinOcclusionTextureLocation;
     private readonly int _skinUseTextureLocation;
     private readonly int _skinUseNormalMapLocation;
+    private readonly int _skinUseMetallicRoughnessMapLocation;
+    private readonly int _skinUseOcclusionMapLocation;
     private readonly int _skinAlphaModeLocation;
 
     private readonly Dictionary<string, uint> _textures = new(StringComparer.Ordinal);
@@ -73,6 +85,7 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _gl = gl;
         _laboratory = laboratory;
         _quality = GraphicsQualitySettings.For(graphicsQuality ?? GraphicsQualitySettings.DefaultQuality);
+        _anisotropy = MathF.Min(_quality.MaxAnisotropy, QueryMaxAnisotropy());
 
         _roomProgram = CreateRoomProgram();
         _roomViewLocation = _gl.GetUniformLocation(_roomProgram, "uView");
@@ -92,12 +105,20 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         _skinAlphaFactorLocation = _gl.GetUniformLocation(_skinProgram, "uAlphaFactor");
         _skinEmissiveFactorLocation = _gl.GetUniformLocation(_skinProgram, "uEmissiveFactor");
         _skinRoughnessLocation = _gl.GetUniformLocation(_skinProgram, "uRoughness");
+        _skinMetallicLocation = _gl.GetUniformLocation(_skinProgram, "uMetallic");
+        _skinNormalScaleLocation = _gl.GetUniformLocation(_skinProgram, "uNormalScale");
+        _skinOcclusionStrengthLocation = _gl.GetUniformLocation(_skinProgram, "uOcclusionStrength");
+        _skinSurfaceKindLocation = _gl.GetUniformLocation(_skinProgram, "uSurfaceKind");
         _skinCameraPosLocation = _gl.GetUniformLocation(_skinProgram, "uCameraPos");
         _skinShaderQualityLocation = _gl.GetUniformLocation(_skinProgram, "uShaderQuality");
         _skinTextureLocation = _gl.GetUniformLocation(_skinProgram, "uTexture");
         _skinNormalTextureLocation = _gl.GetUniformLocation(_skinProgram, "uNormalTexture");
+        _skinMetallicRoughnessTextureLocation = _gl.GetUniformLocation(_skinProgram, "uMetallicRoughnessTexture");
+        _skinOcclusionTextureLocation = _gl.GetUniformLocation(_skinProgram, "uOcclusionTexture");
         _skinUseTextureLocation = _gl.GetUniformLocation(_skinProgram, "uUseTexture");
         _skinUseNormalMapLocation = _gl.GetUniformLocation(_skinProgram, "uUseNormalMap");
+        _skinUseMetallicRoughnessMapLocation = _gl.GetUniformLocation(_skinProgram, "uUseMetallicRoughnessMap");
+        _skinUseOcclusionMapLocation = _gl.GetUniformLocation(_skinProgram, "uUseOcclusionMap");
         _skinAlphaModeLocation = _gl.GetUniformLocation(_skinProgram, "uAlphaMode");
 
         _roomVao = _gl.GenVertexArray();
@@ -258,6 +279,8 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             _gl.UniformMatrix4(_skinProjectionLocation, 1, false, (float*)&projection);
             _gl.Uniform1(_skinTextureLocation, 0);
             _gl.Uniform1(_skinNormalTextureLocation, 1);
+            _gl.Uniform1(_skinMetallicRoughnessTextureLocation, 2);
+            _gl.Uniform1(_skinOcclusionTextureLocation, 3);
             _gl.Uniform3(_skinCameraPosLocation, camera.X, camera.Y, camera.Z);
             _gl.Uniform1(_skinShaderQualityLocation, _quality.ShaderQuality);
 
@@ -386,13 +409,21 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
 
                 var useTexture = batch.Texture != null;
                 var useNormalMap = _quality.UseNormalMaps && batch.NormalTexture != null && _textures.ContainsKey(batch.NormalTexture);
+                var useMrMap = _quality.UsePbrMaps && batch.MetallicRoughnessTexture != null && _textures.ContainsKey(batch.MetallicRoughnessTexture);
+                var useOccMap = _quality.UsePbrMaps && batch.OcclusionTexture != null && _textures.ContainsKey(batch.OcclusionTexture);
                 _gl.Uniform1(_skinUseTextureLocation, useTexture ? 1 : 0);
                 _gl.Uniform1(_skinUseNormalMapLocation, useNormalMap ? 1 : 0);
+                _gl.Uniform1(_skinUseMetallicRoughnessMapLocation, useMrMap ? 1 : 0);
+                _gl.Uniform1(_skinUseOcclusionMapLocation, useOccMap ? 1 : 0);
                 _gl.Uniform1(_skinAlphaModeLocation, alphaMode);
                 _gl.Uniform3(_skinColorFactorLocation, batch.ColorFactor.X, batch.ColorFactor.Y, batch.ColorFactor.Z);
                 _gl.Uniform1(_skinAlphaFactorLocation, batch.AlphaFactor);
                 _gl.Uniform3(_skinEmissiveFactorLocation, batch.EmissiveFactor.X, batch.EmissiveFactor.Y, batch.EmissiveFactor.Z);
                 _gl.Uniform1(_skinRoughnessLocation, batch.RoughnessFactor);
+                _gl.Uniform1(_skinMetallicLocation, batch.MetallicFactor);
+                _gl.Uniform1(_skinNormalScaleLocation, batch.NormalScale);
+                _gl.Uniform1(_skinOcclusionStrengthLocation, batch.OcclusionStrength);
+                _gl.Uniform1(_skinSurfaceKindLocation, (int)batch.SurfaceKind);
                 if (batch.Texture != null)
                 {
                     _gl.ActiveTexture(TextureUnit.Texture0);
@@ -402,8 +433,19 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
                 {
                     _gl.ActiveTexture(TextureUnit.Texture1);
                     _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.NormalTexture!]);
-                    _gl.ActiveTexture(TextureUnit.Texture0);
                 }
+                if (useMrMap)
+                {
+                    _gl.ActiveTexture(TextureUnit.Texture2);
+                    _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.MetallicRoughnessTexture!]);
+                }
+                if (useOccMap)
+                {
+                    _gl.ActiveTexture(TextureUnit.Texture3);
+                    _gl.BindTexture(TextureTarget.Texture2D, _textures[batch.OcclusionTexture!]);
+                }
+                if (useNormalMap || useMrMap || useOccMap)
+                    _gl.ActiveTexture(TextureUnit.Texture0);
                 _gl.DrawElements(PrimitiveType.Triangles, (uint)batch.IndexCount, DrawElementsType.UnsignedShort, (void*)(batch.FirstIndex * sizeof(ushort)));
             }
         }
@@ -496,7 +538,11 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
             fixed (byte* data = assetTexture.Pixels)
                 _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)assetTexture.Width, (uint)assetTexture.Height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
             if (_quality.UseMipmaps)
+            {
                 _gl.GenerateMipmap(TextureTarget.Texture2D);
+                if (_anisotropy > 1f)
+                    _gl.TexParameter(TextureTarget.Texture2D, TextureMaxAnisotropy, _anisotropy);
+            }
             _textures.Add(assetTexture.Name, texture);
         }
         _gl.BindTexture(TextureTarget.Texture2D, 0);
@@ -513,7 +559,25 @@ internal sealed unsafe class LaboratoryGlRenderer : IDisposable
         fixed (byte* data = pixels)
             _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba, (uint)width, (uint)height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, data);
         _gl.GenerateMipmap(TextureTarget.Texture2D);
+        if (_anisotropy > 1f)
+            _gl.TexParameter(TextureTarget.Texture2D, TextureMaxAnisotropy, _anisotropy);
         _textures.Add(name, texture);
+    }
+
+    private float QueryMaxAnisotropy()
+    {
+        try
+        {
+            if (!_gl.IsExtensionPresent("GL_EXT_texture_filter_anisotropic") &&
+                !_gl.IsExtensionPresent("GL_ARB_texture_filter_anisotropic"))
+                return 1f;
+            _gl.GetFloat(MaxTextureMaxAnisotropy, out var maxAniso);
+            return float.IsFinite(maxAniso) && maxAniso >= 1f ? maxAniso : 1f;
+        }
+        catch
+        {
+            return 1f;
+        }
     }
 
     private uint CreateRoomProgram()
@@ -580,13 +644,21 @@ void main() {
     private static string CreateSkinnedFragmentShaderSource() => "#version 330 core\n" + @"
 uniform sampler2D uTexture;
 uniform sampler2D uNormalTexture;
+uniform sampler2D uMetallicRoughnessTexture;
+uniform sampler2D uOcclusionTexture;
 uniform bool uUseTexture;
 uniform bool uUseNormalMap;
+uniform bool uUseMetallicRoughnessMap;
+uniform bool uUseOcclusionMap;
 uniform int uAlphaMode;
 uniform float uAlphaFactor;
 uniform vec3 uColorFactor;
 uniform vec3 uEmissiveFactor;
 uniform float uRoughness;
+uniform float uMetallic;
+uniform float uNormalScale;
+uniform float uOcclusionStrength;
+uniform int uSurfaceKind;
 uniform vec3 uCameraPos;
 uniform int uShaderQuality;
 in vec2 vTexCoord;
@@ -594,8 +666,11 @@ in vec3 vWorldPos;
 in vec3 vWorldNormal;
 out vec4 FragColor;
 
-vec3 perturbNormal(vec3 N, vec3 p, vec2 uv) {
+const float PI = 3.14159265359;
+
+vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, float scale) {
     vec3 mapN = texture(uNormalTexture, uv).xyz * 2.0 - 1.0;
+    mapN.xy *= scale;
     vec3 dp1 = dFdx(p);
     vec3 dp2 = dFdy(p);
     vec2 duv1 = dFdx(uv);
@@ -609,8 +684,116 @@ vec3 perturbNormal(vec3 N, vec3 p, vec2 uv) {
     return normalize(TBN * mapN);
 }
 
+vec3 applyMicroSkinNormal(vec3 N, vec3 p, float viewDist) {
+    float fade = 1.0 - smoothstep(0.45, 2.1, viewDist);
+    if (fade <= 0.001)
+        return N;
+    vec3 q = p * 480.0;
+    vec3 g = vec3(
+        sin(q.x) * cos(q.y * 1.13 + q.z * 0.71),
+        sin(q.y * 1.07 + q.z * 0.89) * cos(q.x * 0.93),
+        sin(q.z * 1.19 + q.x * 0.67) * cos(q.y * 0.83));
+    vec3 tangentOffset = g - N * dot(g, N);
+    return normalize(N + tangentOffset * (0.028 * fade));
+}
+
+float distributionGGX(float ndh, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * denom * denom + 1e-6);
+}
+
+float geometrySchlickGGX(float ndv, float roughness) {
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return ndv / (ndv * (1.0 - k) + k + 1e-6);
+}
+
+float geometrySmith(float ndv, float ndl, float roughness) {
+    return geometrySchlickGGX(ndv, roughness) * geometrySchlickGGX(ndl, roughness);
+}
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 1e-5, 1.0), 5.0);
+}
+
+vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
+    return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 1e-5, 1.0), 5.0);
+}
+
+vec3 sampleLabEnvironment(vec3 R, float roughness) {
+    float up = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 floorCol = vec3(0.14, 0.16, 0.19);
+    vec3 wallCol = vec3(0.27, 0.31, 0.37);
+    vec3 ceilCol = vec3(0.68, 0.74, 0.82);
+    vec3 env = up < 0.5
+        ? mix(floorCol, wallCol, up * 2.0)
+        : mix(wallCol, ceilCol, (up - 0.5) * 2.0);
+    float panel = smoothstep(0.68, 0.96, R.y) * (1.0 - roughness * 0.85);
+    env += vec3(0.45, 0.48, 0.52) * panel;
+    return mix(env, vec3(0.32, 0.35, 0.40), roughness * 0.45);
+}
+
+vec3 evalDirectGGX(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, vec3 F0, float roughness, float metallic, int surfaceKind) {
+    float ndlRaw = dot(N, L);
+    float ndl = max(ndlRaw, 0.0);
+    float ndv = max(dot(N, V), 0.001);
+    vec3 H = normalize(V + L);
+    float ndh = max(dot(N, H), 0.0);
+    float hdv = max(dot(H, V), 0.0);
+
+    vec3 F = fresnelSchlick(hdv, F0);
+    vec3 kD = (1.0 - F) * (1.0 - metallic);
+
+    vec3 diffuse;
+    if (surfaceKind == 1) {
+        float wrap = clamp((ndlRaw + 0.32) / 1.32, 0.0, 1.0);
+        float sssBand = exp(-((ndlRaw - 0.08) * (ndlRaw - 0.08)) / 0.18) * (1.0 - metallic);
+        vec3 sssTint = vec3(1.0, 0.36, 0.20) * (0.22 * sssBand);
+        diffuse = (kD * albedo / PI) * (wrap + sssTint);
+    } else {
+        diffuse = (kD * albedo / PI) * ndl;
+    }
+
+    vec3 specular = vec3(0.0);
+    if (ndl > 0.0) {
+        if (surfaceKind == 1) {
+            float r1 = clamp(roughness, 0.34, 0.70);
+            float r2 = clamp(roughness * 0.46, 0.18, 0.36);
+            float spec1 = (distributionGGX(ndh, r1) * geometrySmith(ndv, ndl, r1)) / (4.0 * ndv * ndl + 1e-4);
+            float spec2 = (distributionGGX(ndh, r2) * geometrySmith(ndv, ndl, r2)) / (4.0 * ndv * ndl + 1e-4);
+            specular = F * (spec1 * 0.78 + spec2 * 0.22) * ndl;
+        } else {
+            float D = distributionGGX(ndh, roughness);
+            float G = geometrySmith(ndv, ndl, roughness);
+            specular = (D * G * F) / (4.0 * ndv * ndl + 1e-4) * ndl;
+            if (surfaceKind == 2) {
+                float rCoat = 0.06;
+                float Dc = distributionGGX(ndh, rCoat);
+                float Gc = geometrySmith(ndv, ndl, rCoat);
+                vec3 Fc = fresnelSchlick(hdv, vec3(0.04));
+                specular += (Dc * Gc * Fc) / (4.0 * ndv * ndl + 1e-4) * ndl * 0.85;
+            }
+        }
+    }
+
+    return (diffuse + specular) * lightColor;
+}
+
+vec3 acesFilm(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
 void main() {
-    vec4 texel = uUseTexture ? texture(uTexture, vTexCoord) : vec4(1.0);
+    vec4 texel = uUseTexture
+        ? (uShaderQuality >= 3 ? texture(uTexture, vTexCoord, -0.35) : texture(uTexture, vTexCoord))
+        : vec4(1.0);
     float alpha = texel.a * uAlphaFactor;
     if (uAlphaMode == 1 && alpha < 0.5)
         discard;
@@ -632,29 +815,91 @@ void main() {
     }
 
     if (uShaderQuality >= 2 && uUseNormalMap) {
-        N = perturbNormal(N, vWorldPos, vTexCoord);
+        N = perturbNormal(N, vWorldPos, vTexCoord, uNormalScale);
     }
 
-    vec3 V = normalize(uCameraPos - vWorldPos);
-    const vec3 fillLightDir = vec3(0.6196, 0.3943, -0.6759);
-    float r = clamp(uRoughness, 0.12, 1.0);
+    vec3 toCamera = uCameraPos - vWorldPos;
+    float viewDist = length(toCamera);
+    vec3 V = toCamera / max(viewDist, 1e-5);
 
+    float roughness = uRoughness;
+    float metallic = uMetallic;
+    if (uShaderQuality >= 2 && uUseMetallicRoughnessMap) {
+        vec4 mrSample = texture(uMetallicRoughnessTexture, vTexCoord);
+        roughness *= mrSample.g;
+        metallic *= mrSample.b;
+    }
+    roughness = clamp(roughness, 0.05, 1.0);
+    metallic = clamp(metallic, 0.0, 1.0);
+
+    float ao = 1.0;
+    if (uShaderQuality >= 2 && uUseOcclusionMap) {
+        ao = mix(1.0, texture(uOcclusionTexture, vTexCoord).r, uOcclusionStrength);
+    }
+
+    const vec3 fillLightDir = vec3(0.6196, 0.3943, -0.6759);
+
+    if (uShaderQuality >= 3) {
+        if (uSurfaceKind == 1 && !uUseNormalMap) {
+            N = applyMicroSkinNormal(N, vWorldPos, viewDist);
+        }
+
+        vec3 albedo = pow(max(baseAlbedo, vec3(1e-6)), vec3(2.2));
+        vec3 emissive = pow(max(uEmissiveFactor, vec3(1e-6)), vec3(2.2));
+        vec3 F0 = mix(vec3(0.04), albedo, metallic);
+        if (uSurfaceKind == 1)
+            F0 = vec3(0.028);
+
+        const vec3 rimLightDir = vec3(0.1997, 0.5193, -0.8309);
+        vec3 direct = vec3(0.0);
+        direct += evalDirectGGX(N, V, keyLightDir, vec3(2.15, 2.08, 1.98), albedo, F0, roughness, metallic, uSurfaceKind);
+        direct += evalDirectGGX(N, V, fillLightDir, vec3(0.64, 0.72, 0.84), albedo, F0, roughness, metallic, uSurfaceKind);
+        direct += evalDirectGGX(N, V, rimLightDir, vec3(0.46, 0.52, 0.62), albedo, F0, roughness, metallic, uSurfaceKind);
+
+        float ndv = max(dot(N, V), 0.001);
+        vec3 Fenv = fresnelSchlickRoughness(ndv, F0, roughness);
+        vec3 kDenv = (1.0 - Fenv) * (1.0 - metallic);
+        vec3 hemi = mix(vec3(0.22, 0.24, 0.28), vec3(0.46, 0.49, 0.53), N.y * 0.5 + 0.5);
+        vec3 diffuseAmbient = kDenv * albedo * hemi;
+
+        vec3 R = reflect(-V, N);
+        vec3 envSpec = sampleLabEnvironment(R, roughness) * Fenv * mix(0.95, 0.28, roughness);
+        if (uSurfaceKind == 2) {
+            vec3 eyeCoat = sampleLabEnvironment(R, 0.06) * fresnelSchlick(ndv, vec3(0.04)) * 0.85;
+            envSpec += eyeCoat;
+        }
+
+        vec3 skinRim = vec3(0.0);
+        if (uSurfaceKind == 1) {
+            float rimFactor = pow(max(1.0 - ndv, 1e-5), 3.2);
+            skinRim = albedo * vec3(0.24, 0.11, 0.07) * rimFactor;
+        }
+
+        vec3 linearColor = (diffuseAmbient + envSpec) * ao + direct * mix(1.0, ao, 0.5) + skinRim + emissive;
+        vec3 mapped = acesFilm(linearColor * 1.12);
+        vec3 lit = pow(max(mapped, vec3(1e-6)), vec3(1.0 / 2.2));
+        FragColor = vec4(lit, uAlphaMode == 2 ? alpha : 1.0);
+        return;
+    }
+
+    float r = clamp(roughness, 0.12, 1.0);
     vec3 albedo = uShaderQuality >= 2 ? pow(max(baseAlbedo, vec3(0.0)), vec3(2.2)) : baseAlbedo;
     float wrap = uShaderQuality >= 2 ? 0.28 : 0.20;
     float ndl1 = clamp((dot(N, keyLightDir) + wrap) / (1.0 + wrap), 0.0, 1.0);
     float ndl2 = max(0.0, dot(N, fillLightDir));
 
-    vec3 hemi = mix(vec3(0.24, 0.26, 0.30), vec3(0.46, 0.48, 0.50), N.y * 0.5 + 0.5);
+    vec3 hemi = mix(vec3(0.24, 0.26, 0.30), vec3(0.46, 0.48, 0.50), N.y * 0.5 + 0.5) * ao;
     vec3 diffuseLight = hemi + vec3(0.66, 0.65, 0.62) * ndl1 + vec3(0.20, 0.23, 0.27) * ndl2;
 
     vec3 H1 = normalize(keyLightDir + V);
     float shininess = mix(96.0, 8.0, r * r);
     float specStrength = mix(0.48, 0.03, r);
-    float spec = pow(max(0.0, dot(N, H1)), shininess) * specStrength;
+    vec3 specTint = mix(vec3(1.0), albedo, metallic);
+    vec3 spec = specTint * (pow(max(0.0, dot(N, H1)), shininess) * specStrength);
     float rim = pow(1.0 - max(0.0, dot(N, V)), 3.0) * 0.10 * (1.0 - r * 0.6);
 
     vec3 emissive = uShaderQuality >= 2 ? pow(max(uEmissiveFactor, vec3(0.0)), vec3(2.2)) : uEmissiveFactor;
-    vec3 lit = max(albedo * diffuseLight + vec3(spec + rim), emissive);
+    vec3 lit = max(albedo * (1.0 - metallic * 0.55) * diffuseLight + spec + vec3(rim), emissive);
     if (uShaderQuality >= 2)
         lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));
     else

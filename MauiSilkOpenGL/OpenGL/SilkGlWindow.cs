@@ -80,6 +80,9 @@ public class SilkGlWindow : IDisposable
     private Vector2D<int> _framebufferSize;
 #if WINDOWS
     private int _screenshotRequested;
+    private bool _isFullscreen;
+    private Vector2D<int> _windowedPosition = new(120, 120);
+    private Vector2D<int> _windowedSize = new(800, 600);
 #endif
 
     public bool IsRunning
@@ -224,6 +227,8 @@ public class SilkGlWindow : IDisposable
             options.Position = new Vector2D<int>(120, 120);
             options.VSync = true;
             options.PreferredDepthBufferBits = 24;
+            var qualitySettings = GraphicsQualitySettings.For(GraphicsQuality);
+            options.Samples = qualitySettings.MsaaSamples > 0 ? qualitySettings.MsaaSamples : null;
 
             // Automatically configure for Desktop (OpenGL 3.3 Core) vs Mobile (OpenGLES 3.0)
             bool isMobile = DeviceInfo.Platform == DevicePlatform.Android || DeviceInfo.Platform == DevicePlatform.iOS;
@@ -237,7 +242,16 @@ public class SilkGlWindow : IDisposable
                 options.API = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(3, 3));
             }
 
-            _window = SilkWindow.Create(options);
+            try
+            {
+                _window = SilkWindow.Create(options);
+            }
+            catch when (options.Samples.HasValue)
+            {
+                // Fallback gracefully if the graphics driver rejects MSAA window creation.
+                options.Samples = null;
+                _window = SilkWindow.Create(options);
+            }
 
             _window.Load += OnWindowLoad;
             _window.Render += OnWindowRender;
@@ -315,14 +329,25 @@ public class SilkGlWindow : IDisposable
     {
         if (_window == null) return;
 
+        _framebufferSize = _window.FramebufferSize;
         if (_framebufferSize.X <= 0 || _framebufferSize.Y <= 0)
             _framebufferSize = _window.Size;
+#if WINDOWS
+        _isFullscreen = _window.WindowState == WindowState.Fullscreen;
+        if (!_isFullscreen && _window.Size.X > 0 && _window.Size.Y > 0)
+        {
+            _windowedPosition = _window.Position;
+            _windowedSize = _window.Size;
+        }
+#endif
 
         // Initialize Silk.NET OpenGL API context on the window thread
         _gl = GL.GetApi(_window);
 
-        // Enable Depth Testing for 3D rendering
+        // Enable Depth Testing and Multisampling (when requested) for 3D rendering
         _gl.Enable(EnableCap.DepthTest);
+        if (GraphicsQualitySettings.For(GraphicsQuality).MsaaSamples > 0)
+            _gl.Enable(EnableCap.Multisample);
         _gl.ClearColor(0.10f, 0.12f, 0.16f, 1.0f); // Sleek modern dark slate background
 
         EnsureSceneRenderer();
@@ -469,6 +494,28 @@ public class SilkGlWindow : IDisposable
 
     private void OnKeyDown(IKeyboard keyboard, Key key, int keyCode)
     {
+#if WINDOWS
+        if (key is Key.Enter or Key.KeypadEnter)
+        {
+            bool leftAltDown;
+            bool wasEnterDown;
+            lock (_keyLock)
+            {
+                leftAltDown = keyboard.IsKeyPressed(Key.AltLeft);
+                wasEnterDown = _keyStates.TryGetValue(key, out var enterHeld) && enterHeld;
+                if (leftAltDown)
+                    _keyStates[key] = true;
+            }
+
+            if (leftAltDown)
+            {
+                if (!wasEnterDown)
+                    ToggleFullscreen();
+                return;
+            }
+        }
+#endif
+
         if (SceneMode == GameSceneMode.Laboratory && _keypadDialogOpen)
         {
             if (key == Key.Escape)
@@ -612,6 +659,41 @@ public class SilkGlWindow : IDisposable
     }
 
 #if WINDOWS
+    private void ToggleFullscreen()
+    {
+        if (_window == null)
+            return;
+
+        if (!_isFullscreen && _window.WindowState != WindowState.Fullscreen)
+        {
+            if (_window.Size.X > 0 && _window.Size.Y > 0)
+            {
+                _windowedPosition = _window.Position;
+                _windowedSize = _window.Size;
+            }
+
+            _window.WindowState = WindowState.Fullscreen;
+            _isFullscreen = true;
+        }
+        else
+        {
+            _window.WindowState = WindowState.Normal;
+            if (_windowedSize.X > 0 && _windowedSize.Y > 0)
+            {
+                _window.Size = _windowedSize;
+                _window.Position = _windowedPosition;
+            }
+            _isFullscreen = false;
+        }
+
+        var fb = _window.FramebufferSize;
+        if (fb.X > 0 && fb.Y > 0)
+        {
+            _framebufferSize = fb;
+            _gl?.Viewport(0, 0, (uint)fb.X, (uint)fb.Y);
+        }
+    }
+
     private void CaptureScreenshot()
     {
         if (_gl == null)

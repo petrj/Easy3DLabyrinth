@@ -273,19 +273,24 @@
                                 </VerticalStackLayout>
                             </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                                <Label Text="Graphics quality"
-                                       FontSize="14"
-                                       FontAttributes="Bold"
-                                       TextColor="#E2E8F0"
-                                       VerticalOptions="Center" />
-                                <Picker x:Name="GraphicsQualityPicker"
-                                        Grid.Column="1"
-                                        Title="Graphics quality"
-                                        BackgroundColor="#172032"
-                                        TextColor="#F8FAFC"
-                                        SelectedIndexChanged="OnGraphicsQualityChanged" />
-                            </Grid>
+                            <VerticalStackLayout Spacing="4">
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                    <Label Text="Graphics quality"
+                                           FontSize="14"
+                                           FontAttributes="Bold"
+                                           TextColor="#E2E8F0"
+                                           VerticalOptions="Center" />
+                                    <Picker x:Name="GraphicsQualityPicker"
+                                            Grid.Column="1"
+                                            Title="Graphics quality"
+                                            BackgroundColor="#172032"
+                                            TextColor="#F8FAFC"
+                                            SelectedIndexChanged="OnGraphicsQualityChanged" />
+                                </Grid>
+                                <Label x:Name="GraphicsQualityDescriptionLabel"
+                                       FontSize="11"
+                                       TextColor="#94A3B8" />
+                            </VerticalStackLayout>
 
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
                                 <Label Text="{local:LocalizedText Key=Language}"

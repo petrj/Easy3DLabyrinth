@@ -4,10 +4,11 @@ public enum GraphicsQuality
 {
     Low = 0,
     Medium = 1,
-    High = 2
+    High = 2,
+    Ultra = 3
 }
 
-public sealed record GraphicsQualityOption(GraphicsQuality Quality, string DisplayName);
+public sealed record GraphicsQualityOption(GraphicsQuality Quality, string DisplayName, string Description);
 
 public readonly record struct GraphicsQualitySettings(
     GraphicsQuality Quality,
@@ -17,6 +18,9 @@ public readonly record struct GraphicsQualitySettings(
     bool UseAreaDownsample,
     bool UseMipmaps,
     bool UseNormalMaps,
+    bool UsePbrMaps,
+    float MaxAnisotropy,
+    int MsaaSamples,
     int ShaderQuality)
 {
     public const string PreferenceKey = "GraphicsQuality";
@@ -30,10 +34,21 @@ public readonly record struct GraphicsQualitySettings(
 
     public static GraphicsQualityOption[] Options { get; } =
     [
-        new(GraphicsQuality.Low, "Low (Fast)"),
-        new(GraphicsQuality.Medium, "Medium (Balanced)"),
-        new(GraphicsQuality.High, "High (Detailed)")
+        new(GraphicsQuality.Low, "Low (Fast)", "512px textures · Fast lighting"),
+        new(GraphicsQuality.Medium, "Medium (Balanced)", "1024px textures · Mipmaps · 4x anisotropy"),
+        new(GraphicsQuality.High, "High (Detailed)", "2048px textures · Normal/PBR maps · 8x anisotropy · 4x MSAA"),
+        new(GraphicsQuality.Ultra, "Ultra (Maximum)", "4096px textures · GGX PBR + Skin SSS + Eye gloss · 16x anisotropy · 4x MSAA")
     ];
+
+    public static GraphicsQualityOption GetOption(GraphicsQuality quality)
+    {
+        foreach (var option in Options)
+        {
+            if (option.Quality == quality)
+                return option;
+        }
+        return Options[1];
+    }
 
     public static GraphicsQualitySettings For(GraphicsQuality quality) => quality switch
     {
@@ -45,6 +60,9 @@ public readonly record struct GraphicsQualitySettings(
             UseAreaDownsample: false,
             UseMipmaps: false,
             UseNormalMaps: false,
+            UsePbrMaps: false,
+            MaxAnisotropy: 1f,
+            MsaaSamples: 0,
             ShaderQuality: 0),
 
         GraphicsQuality.High => new GraphicsQualitySettings(
@@ -55,7 +73,23 @@ public readonly record struct GraphicsQualitySettings(
             UseAreaDownsample: true,
             UseMipmaps: true,
             UseNormalMaps: true,
+            UsePbrMaps: true,
+            MaxAnisotropy: 8f,
+            MsaaSamples: 4,
             ShaderQuality: 2),
+
+        GraphicsQuality.Ultra => new GraphicsQualitySettings(
+            Quality: GraphicsQuality.Ultra,
+            MaxCharacterTextureSize: 4096,
+            MaxPropTextureSize: 2048,
+            RoomTextureSize: 2048,
+            UseAreaDownsample: true,
+            UseMipmaps: true,
+            UseNormalMaps: true,
+            UsePbrMaps: true,
+            MaxAnisotropy: 16f,
+            MsaaSamples: 4,
+            ShaderQuality: 3),
 
         _ => new GraphicsQualitySettings(
             Quality: GraphicsQuality.Medium,
@@ -65,6 +99,9 @@ public readonly record struct GraphicsQualitySettings(
             UseAreaDownsample: true,
             UseMipmaps: true,
             UseNormalMaps: false,
+            UsePbrMaps: false,
+            MaxAnisotropy: 4f,
+            MsaaSamples: 0,
             ShaderQuality: 1)
     };
 }
