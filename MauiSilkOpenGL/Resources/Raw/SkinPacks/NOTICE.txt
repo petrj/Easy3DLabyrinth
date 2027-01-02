@@ -1,0 +1,34 @@
+Runtime Photorealistic Skin Source Photos (SkinPacks)
+
+These 10 files are the actual source photos projected at runtime onto MakeHuman-based characters
+by LaboratoryPhotorealSkin.cs—without modifying any .glb file on disk:
+
+  Male set (used for characters whose filename starts with "fighter"):
+    male_face.jpg          - Straight-on front studio face & neck (delit albedo)
+    male_hand_dorsal.jpg   - Back of right hand + fingernails (mirrored onto left hand)
+    male_hand_palm.jpg     - Inner palm of right hand (mirrored onto left hand)
+    male_foot_top.jpg      - Top/instep of right bare foot + toenails (mirrored onto left foot)
+    male_foot_sole.jpg     - Sole of right bare foot (mirrored onto left foot)
+
+  Female set (used for characters whose filename starts with "woman" or "office_female"):
+    female_face.jpg        - Straight-on front studio face & neck
+    female_hand_dorsal.jpg - Back of right hand + natural manicured fingernails
+    female_hand_palm.jpg   - Inner palm of right hand
+    female_foot_top.jpg    - Top/instep of right bare foot + toenails
+    female_foot_sole.jpg   - Sole of right bare foot
+
+How runtime projection works:
+  At load time, LaboratoryPhotorealSkin.cs splits the primary MakeHuman body mesh into dedicated
+  high-resolution UDIM-style sub-meshes (Head/Face, Hands, Feet, and Body), projects these source
+  photos directly in 3D onto each dedicated texture (up to 2048px-4096px per body part—equivalent
+  to an 8K-16K full-body texture), adapts skin tone to match each character's base complexion, and
+  synthesizes matching Normal, Metallic-Roughness, and Ambient Occlusion maps on the fly.
+
+Replacing with your own 2K/4K photos:
+  You can replace any of these JPEGs with higher-resolution (e.g. 2048x2048 or 4096x4096)
+  shadowless studio photos framed identically on a solid background; the runtime projector will
+  automatically use the higher resolution on High/Ultra quality with zero code or GLB changes.
+
+Licensing:
+  All bundled source photos are 100% synthetic (no real person's likeness) and safe for commercial
+  and app-store distribution.

@@ -392,7 +392,7 @@ internal static class LaboratoryCharacterModel
                     }
 
                     var effectiveTransparent = IsEffectivelyTransparent(material, transparentTextures);
-                    var surfaceKind = ClassifySurfaceKind(isCharacter: true, nodeIndex, nodeName, material, effectiveTransparent);
+                    var surfaceKind = ClassifySurfaceKind(isCharacter: true, nodeIndex, currentMeshOrdinal, nodeName, material, effectiveTransparent);
                     rawPrimitives.Add(new SkinnedPrimitiveRaw(
                         material.Texture,
                         effectiveTransparent,
@@ -474,6 +474,8 @@ internal static class LaboratoryCharacterModel
                         rightHandWeaponLocal = restSocket * normalizedBones[rightHandBoneIndex].InverseBind;
                 }
             }
+
+            LaboratoryPhotorealSkin.TryApply(assetPath, texturePrefix, scale, rawPrimitives, ref textures, q);
 
             var chunks = BuildSkinnedChunks(rawPrimitives);
             return new LaboratorySkinnedModel(assetPath, chunks, textures, normalizedBones, rightHandBoneIndex, rightHandWeaponLocal);
@@ -571,7 +573,7 @@ internal static class LaboratoryCharacterModel
                     }
                     var effectiveTransparent = IsEffectivelyTransparent(material, transparentTextures);
                     var nodeName = node.TryGetProperty("name", out var nodeNameEl) ? nodeNameEl.GetString() ?? string.Empty : string.Empty;
-                    var surfaceKind = ClassifySurfaceKind(normalizeCharacterHeight, nodeIndex, nodeName, material, effectiveTransparent);
+                    var surfaceKind = ClassifySurfaceKind(normalizeCharacterHeight, nodeIndex, primitives.Count, nodeName, material, effectiveTransparent);
                     primitives.Add(new LaboratoryCharacterPrimitive(material.Texture, effectiveTransparent,
                         material.ColorFactor, material.EmissiveFactor, positions, normals, texCoords, indices,
                         material.NormalTexture, material.RoughnessFactor, material.NormalScale,
@@ -756,6 +758,7 @@ internal static class LaboratoryCharacterModel
     private static LaboratorySurfaceKind ClassifySurfaceKind(
         bool isCharacter,
         int nodeIndex,
+        int meshOrdinal,
         string nodeName,
         Material material,
         bool transparent)
@@ -789,8 +792,9 @@ internal static class LaboratoryCharacterModel
             label.Contains("limb", StringComparison.OrdinalIgnoreCase))
             return LaboratorySurfaceKind.Skin;
 
-        // MakeHuman / HumanGen Web exports leave the primary opaque body mesh unnamed at node index 0.
-        if (nodeIndex == 0 && !transparent && material.MetallicFactor < 0.1f && material.RoughnessFactor is >= 0.35f and <= 0.75f)
+        // MakeHuman / HumanGen Web exports leave the primary opaque body mesh unnamed (meshOrdinal == 0),
+        // though its nodeIndex may be non-zero when skeleton joints precede mesh nodes (e.g. office_female.glb).
+        if ((nodeIndex == 0 || meshOrdinal == 0) && !transparent && material.MetallicFactor < 0.1f && material.RoughnessFactor is >= 0.35f and <= 0.75f)
             return LaboratorySurfaceKind.Skin;
 
         return LaboratorySurfaceKind.Default;
